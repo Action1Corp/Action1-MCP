@@ -1,0 +1,78 @@
+[build-system]
+requires = ["hatchling>=1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "action1-mcp"
+version = "0.1.0"
+description = "Local MCP server for Action1"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Action1 Corporation" }]
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    "anyio>=4.11.0",
+    "certifi>=2026.10.23",
+    "httpx2==2.12.0",
+    "keyring>=25.7,<26",
+    "mcp>=2.2,<3",
+    "pydantic>=2.12.0",
+    "pydantic-settings>=2.11.0",
+]
+
+[project.scripts]
+action1-mcp = "action1_mcp.cli:main"
+
+[dependency-groups]
+dev = [
+    "bandit>=1.8.6",
+    "pip-audit>=2.10.1",
+    "pyright[nodejs]>=1.1.411",
+    "pytest>=9.1.1",
+    "ruff==0.16.4",
+    "vulture>=2.14",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/action1_mcp"]
+
+[tool.uv]
+required-version = ">=0.13.4"
+
+[tool.ruff]
+target-version = "py314"
+line-length = 100
+exclude = [".venv", ".ruff_cache", ".pytest_cache", "build", "dist"]
+
+[tool.ruff.lint]
+select = ["B", "E", "F", "I", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["action1_mcp"]
+
+[tool.pyright]
+pythonVersion = "3.14"
+venvPath = "."
+venv = ".venv"
+include = ["src", "tests", "scripts"]
+extraPaths = ["src"]
+exclude = ["**/__pycache__", "**/.venv", "build", "dist"]
+typeCheckingMode = "strict"
+
+[tool.bandit]
+exclude_dirs = [".venv", "build", "dist", "tests"]
+recursive = true
+skips = ["B101"]
+
+[tool.vulture]
+exclude = [".venv/", "build/", "dist/", "tests/"]
+ignore_names = ["cursor", "endpoint_id", "limit", "org_id"]
+min_confidence = 80
+paths = ["."]
+sort_by_size = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "src"]
+addopts = "-q --capture=sys --import-mode=importlib"
