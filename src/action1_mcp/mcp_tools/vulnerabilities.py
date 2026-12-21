@@ -11,12 +11,13 @@ from action1_mcp.adapters.vulnerabilities import (
     normalize_cve_filters,
     validate_remediation_day_range,
 )
-from action1_mcp.limits import DEFAULT_PAGE_LIMIT
+from action1_mcp.limits import DEFAULT_PAGE_LIMIT, page_budget
 from action1_mcp.mcp_cursors import CursorCodec
 from action1_mcp.mcp_models.inputs import JSON_INTEGER, NonBlank, OptionalNonBlank
 from action1_mcp.mcp_models.parameters import OrganizationId, PageCursor, PageLimit
 from action1_mcp.mcp_models.results import ToolResult
 from action1_mcp.mcp_models.vulnerabilities import (
+    CisaEvidence,
     RemediationStatusFilter,
     VulnerabilityImpact,
     VulnerabilityRemediation,
@@ -86,6 +87,13 @@ def register_vulnerability_tools(
             VulnerabilitySeverityFilter | None,
             Field(description="Optional Action1 vulnerability severity filter."),
         ] = None,
+        cisa_kev: Annotated[
+            CisaEvidence | None,
+            Field(
+                description="Use Yes for CISA KEV findings or No for explicit non-members. "
+                "Omit for all. Follow next_cursor even across empty pages."
+            ),
+        ] = None,
         remediable: Annotated[
             StrictBool | None,
             Field(
@@ -124,6 +132,7 @@ def register_vulnerability_tools(
             endpoint_id=endpoint_id,
             cve_ids=cve_ids,
             severity=severity,
+            cisa_kev=cisa_kev,
             remediable=remediable,
             remediation_status=remediation_status,
             remediation_days_min=remediation_days_min,
@@ -132,10 +141,10 @@ def register_vulnerability_tools(
             limit=limit,
         )
         warnings = [FRESHNESS_WARNING]
-        if remediable is not None:
+        if cisa_kev is not None or remediable is not None:
             warnings.append(
-                "remediation-availability filter runs locally; matching total is unknown, "
-                "unknown availability is excluded, and cursors advance over unfiltered rows"
+                "Local filters exclude unknown values. Matching total is unknown. "
+                "Follow next_cursor even across empty pages."
             )
         nested_partial = any(item.nested_evidence_partial for item in page.items)
         if nested_partial:
@@ -196,8 +205,8 @@ def register_vulnerability_tools(
     ) -> ToolResult[VulnerabilityImpact]:
         """Get one exact CVE's detail, remediation identifiers, and affected endpoints.
 
-        The cursor pages affected endpoints. CVE impact alone does not establish exploitability
-        or remediation success.
+        The cursor pages affected endpoints. CVE impact cannot establish exploitability,
+        remediation success or a missing update. For a package use action1_get_update_impact.
         """
         cursors = CursorCodec.for_context(ctx)
         resolved_org_id = resolve_organization_id(org_id, settings.allowed_org_ids)
@@ -212,6 +221,7 @@ def register_vulnerability_tools(
         endpoints = await vulnerability_reader.list_affected_endpoints(
             resolved_org_id,
             cve_id,
+            max_bytes=page_budget(resolved_org_id, summary, detail),
             offset=cursors.decode(cursor),
             limit=limit,
         )

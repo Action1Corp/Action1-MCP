@@ -54,25 +54,30 @@ def test_generated_page_projection_preserves_raw_continuation_for_filtered_rows(
     from action1_mcp.pagination import project_page
 
     source = ApiEndpointsResponse(
-        items=[ApiEndpoint(id="e", name="Endpoint")], total_items="2", next_page="/next"
+        items=[ApiEndpoint(id="e", name="Endpoint")], total_items="2", next_page=""
     )
     page: Page[str] = project_page(source, [None], offset=0, limit=1, filtered=True)
     assert page.total_items is None
     assert page.next_offset == 1
 
 
-@pytest.mark.parametrize("case", ["inconsistent_total", "empty_continuation"])
-def test_generated_page_projection_rejects_impossible_continuations(case: str) -> None:
+@pytest.mark.parametrize(
+    ("total", "link", "count"),
+    [("0", "", 1), ("1", "", 0), (None, "/next", 0), ("1", "/next", 1), ("1", None, 1)],
+)
+def test_generated_page_projection_rejects_impossible_continuations(
+    total: str | None, link: str | None, count: int
+) -> None:
     from action1_mcp.action1_api.generated.models import ApiEndpoint, ApiEndpointsResponse
     from action1_mcp.pagination import project_page
 
     source = ApiEndpointsResponse(
-        items=[ApiEndpoint(id="e", name="Endpoint")] if case == "inconsistent_total" else [],
-        total_items="2",
-        next_page="/next",
+        items=[ApiEndpoint(id="e", name="Endpoint")] * count,
+        total_items=total,
+        next_page=link,
     )
     with pytest.raises(InvalidUpstreamResponse):
-        project_page(source, [], offset=2 if case == "inconsistent_total" else 0, limit=1)
+        project_page(source, source.items, offset=0, limit=1)
 
 
 def test_evidence_references_retain_only_paths_from_the_configured_origin() -> None:

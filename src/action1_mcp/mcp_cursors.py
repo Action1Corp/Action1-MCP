@@ -99,7 +99,10 @@ class CursorCodec:
         if cursor is None:
             return ImpactContinuation()
         position = self._decode(cursor)[1]
-        if not isinstance(position, ImpactContinuation) or position.fingerprint is None:
+        if not isinstance(position, ImpactContinuation) or (
+            position.fingerprint is None
+            and (position.cve_offset is not None or position.endpoints_done)
+        ):
             raise ValueError("cursor has an incompatible continuation kind")
         return position
 

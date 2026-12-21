@@ -5,8 +5,8 @@ from typing import Annotated
 from mcp.server.mcpserver.context import Context
 from pydantic import Field, StrictBool
 
-from action1_mcp.adapters.endpoints import EndpointReader, endpoint_posture
-from action1_mcp.limits import DEFAULT_PAGE_LIMIT, SOFTWARE_PAGE_DEFAULT
+from action1_mcp.adapters.endpoints import EndpointReader
+from action1_mcp.limits import DEFAULT_PAGE_LIMIT, SOFTWARE_PAGE_DEFAULT, page_budget
 from action1_mcp.mcp_cursors import CursorCodec
 from action1_mcp.mcp_models.endpoints import (
     EndpointDetails,
@@ -56,7 +56,9 @@ def register_endpoint_tools(
         ] = None,
         online_status: Annotated[
             OnlineStatus | None,
-            Field(description="Optional current Action1 online/offline filter."),
+            Field(
+                description="Exact online status. Skip unknowns. Follow next_cursor on empty pages."
+            ),
         ] = None,
         update_status: Annotated[
             HealthStatusFilter | None,
@@ -78,10 +80,11 @@ def register_endpoint_tools(
         cursor: PageCursor = None,
         limit: PageLimit = DEFAULT_PAGE_LIMIT,
     ) -> ToolResult[list[EndpointSummary]]:
-        """Start broad node inventory (all nodes/all information/summarize endpoints) here.
+        """List nodes for broad inventory, all node information or an endpoint summary.
 
-        Read one page with limit=100; summarize identity, posture, totals and unknowns.
-        Use action1_get_endpoint for one device or action1_get_fleet_brief for cross-source risk.
+        For broad inventory, use only action1_get_connection_info if scope is unknown,
+        then read one unfiltered page with limit=100. Report scope, totals, posture and
+        unavailable update or vulnerability signals even on a complete page.
         """
         cursors = CursorCodec.for_context(ctx)
         resolved_org_id = resolve_organization_id(org_id, settings.allowed_org_ids)
@@ -101,6 +104,14 @@ def register_endpoint_tools(
         return ToolResult.build(
             data=page.items,
             org_ids=(resolved_org_id,),
+            warnings=(
+                (
+                    "Unknown online status excluded. Matching total is unknown. "
+                    "Follow next_cursor even across empty pages.",
+                )
+                if online_status is not None
+                else ()
+            ),
             next_cursor=cursors.encode(page.next_offset),
             total_items=page.total_items,
         )
@@ -118,8 +129,7 @@ def register_endpoint_tools(
     ) -> ToolResult[EndpointDetails]:
         """Get one endpoint by exact ID or an unambiguous exact name.
 
-        Optional installed software has its own software.cursor. Other operational evidence uses
-        dedicated tools.
+        Use software.cursor for installed software. Null means this call did not check software.
         """
         cursors = CursorCodec.for_context(ctx)
         resolved_org_id = resolve_organization_id(org_id, settings.allowed_org_ids)
@@ -129,28 +139,29 @@ def register_endpoint_tools(
             endpoint = await endpoint_reader.resolve_endpoint_name(
                 resolved_org_id, selection.endpoint_name
             )
-        installed_software = []
-        next_cursor = None
-        included_total = None
-        if software is not None:
-            page = await endpoint_reader.list_installed_software(
+        page = (
+            await endpoint_reader.list_installed_software(
                 resolved_org_id,
                 endpoint.id,
+                max_bytes=page_budget(resolved_org_id, endpoint),
                 offset=cursors.decode(software.cursor),
                 limit=software.limit,
             )
-            installed_software = page.items
-            next_cursor = page.next_offset
-            included_total = page.total_items
+            if software is not None
+            else None
+        )
         return ToolResult.build(
             data=EndpointDetails(
                 endpoint=endpoint,
-                posture=endpoint_posture(endpoint),
-                installed_software=installed_software,
+                freshness=endpoint.freshness,
+                installed_software=page.items if page is not None else None,
             ),
             org_ids=(resolved_org_id,),
-            next_cursor=cursors.encode(next_cursor),
-            total_items=included_total,
+            next_cursor=cursors.encode(page.next_offset) if page is not None else None,
+            continuation_warning=(
+                "Installed software is partial. Pass next_cursor as software.cursor."
+            ),
+            total_items=page.total_items if page is not None else None,
         )
 
     async def list_installed_software(
@@ -195,7 +206,7 @@ def register_endpoint_tools(
             partial=nested_partial,
             warnings=tuple(warnings),
             next_cursor=cursors.encode(page.next_offset),
-            total_items=None if live_only is True else page.total_items,
+            total_items=page.total_items,
         )
 
     async def list_endpoint_groups(
@@ -207,7 +218,8 @@ def register_endpoint_tools(
     ) -> ToolResult[list[EndpointGroup]]:
         """List endpoint groups in one organization, optionally narrowed by text.
 
-        Resolve group IDs here for membership or patch-readiness reads.
+        For group patch readiness, pass these IDs directly to action1_get_patch_readiness.
+        It checks membership and update impact together.
         """
         cursors = CursorCodec.for_context(ctx)
         resolved_org_id = resolve_organization_id(org_id, settings.allowed_org_ids)

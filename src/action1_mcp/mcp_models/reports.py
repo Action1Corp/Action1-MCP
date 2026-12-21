@@ -55,20 +55,31 @@ class ReportRow(BoundedModel):
     response_type: ReportResponseType = "unknown"
 
 
+class ReportGeneration(BoundedModel):
+    """Requests, live responses and errors for the whole report generation."""
+
+    sent: int | None = None
+    live: int | None = None
+    errors: int | None = None
+
+
+class ReturnedRows(BoundedModel):
+    """Freshness of rows on this page only."""
+
+    live: int
+    cached: int
+    unknown: int
+
+
 class ReportRunEvidence(BoundedModel):
     """One bounded report page and its documented generation counters."""
 
     report_id: Text
     applied_filters: ReportFilters
     rows: list[ReportRow]
-    total_rows: int | None = None
-    total_errors: int | None = None
-    total_sent_requests: int | None = None
-    total_live_responses: int | None = None
+    generation: ReportGeneration
     last_requery: Text | None = None
-    returned_live_rows: int = 0
-    returned_cached_rows: int = 0
-    returned_unknown_rows: int = 0
+    returned: ReturnedRows
 
 
 class ReportDrilldownEvidence(BoundedModel):
@@ -79,7 +90,6 @@ class ReportDrilldownEvidence(BoundedModel):
     query: Text | None = None
     live_only: bool | None = None
     rows: list[ReportRow]
-    total_rows: int | None = None
 
 
 class ReportErrorEvidence(BoundedModel):
@@ -98,9 +108,7 @@ class ReportStatus(BoundedModel):
     report_id: Text
     state: ReportState
     last_requery: Text | None = None
-    total_sent_requests: int | None = None
-    total_live_responses: int | None = None
-    total_errors: int | None = None
-    unresolved_endpoint_count: int | None = None
+    generation: ReportGeneration
+    unresolved_endpoints: int | None = None
     unresolved_state: Literal["offline_or_pending", "none", "unknown"] = "unknown"
     errors: list[ReportErrorEvidence]

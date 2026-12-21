@@ -5,7 +5,7 @@ import os
 import posixpath
 import random
 import ssl
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import cast
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -17,18 +17,19 @@ import httpx2
 from action1_mcp.action1_api import compatibility_v4
 from action1_mcp.action1_api.authentication import Action1AccessTokenProvider
 from action1_mcp.action1_api.rate_limit import Action1RateLimiter, RequestGate
-from action1_mcp.action1_api.response_body import bounded_response, response_object
+from action1_mcp.action1_api.response_body import bounded_response, response_object, response_page
 from action1_mcp.action1_api.response_errors import (
     raise_for_action1_error,
     response_retry_after_seconds,
 )
 from action1_mcp.action1_api.throttle_evidence import capture_throttling
-from action1_mcp.action1_api.versions import ApiVersion, discover_version
+from action1_mcp.action1_api.versions import ApiVersion, enterprise_version
 from action1_mcp.config import Settings
 from action1_mcp.exceptions import (
     Action1MCPError,
     InvalidRequestPath,
     InvalidUpstreamResponse,
+    OversizedObject,
     RateLimited,
     UpstreamUnavailable,
 )
@@ -68,39 +69,36 @@ class Action1Transport:
         self._retry_base_delay_seconds = settings.retry_base_delay_seconds
         self._retry_max_delay_seconds = settings.retry_max_delay_seconds
         self._retry_jitter_seconds = settings.retry_jitter_seconds
-        self._settings = settings
+        self._api_root = f"{settings.url}api/"
         self._version: ApiVersion | None = None
         self._version_lock = anyio.Lock()
-        self._token_provider: Action1AccessTokenProvider | None = None
+        self._token_provider = Action1AccessTokenProvider(
+            self._http_client,
+            settings.client_id,
+            settings.client_secret,
+            self._request_gate,
+            api_base_url=self._api_root + "3.0",
+        )
 
     @property
     def api_base_url(self) -> str:
         """Return the selected non-secret API base after discovery."""
         if self._version is None:
             raise RuntimeError("Action1 API version has not been discovered")
-        return f"{self._settings.url}api/{self._version}"
+        return self._api_root + self._version
 
     async def _select_api(self, request_ref: str) -> None:
         async with self._version_lock:
             if self._version is not None:
                 return
 
-            async def probe(version: ApiVersion) -> httpx2.Response:
-                return await self._send_get(
-                    f"{self._settings.url}api/{version}/me",
-                    query=None,
-                    request_ref=request_ref,
-                    authenticated=False,
-                )
-
-            self._version = await discover_version(probe)
-            self._token_provider = Action1AccessTokenProvider(
-                self._http_client,
-                self._settings.client_id,
-                self._settings.client_secret,
-                self._request_gate,
-                api_base_url=self.api_base_url,
+            response = await self._send_get(
+                self._api_root + "4.0/enterprise",
+                query=None,
+                request_ref=request_ref,
+                allow_missing=True,
             )
+            self._version = enterprise_version(response)
 
     async def close(self) -> None:
         """Close the internally created HTTP client, if this instance owns it."""
@@ -114,6 +112,37 @@ class Action1Transport:
         query: Mapping[str, str | int | float | bool | None] | None = None,
     ) -> dict[str, object]:
         """GET one endpoint and require its response body to be a JSON object."""
+
+        def decode(response: httpx2.Response) -> dict[str, object]:
+            payload = response_object(response, node_error=OversizedObject)
+            if not isinstance(payload, dict):
+                raise InvalidUpstreamResponse("Action1 response must be a JSON object")
+            return self._compatible_payload(path, cast(dict[str, object], payload))
+
+        return await self._get(path, query, decode)
+
+    async def get_json_page(
+        self, path: str, *, query: Mapping[str, str | int | float | bool | None] | None = None
+    ) -> tuple[dict[str, object], int]:
+        """GET an inventory page and preserve its source row count."""
+
+        def decode(response: httpx2.Response) -> tuple[dict[str, object], int]:
+            payload, count = response_page(response)
+            return self._compatible_payload(path, payload), count
+
+        return await self._get(path, query, decode)
+
+    def _compatible_payload(self, path: str, payload: dict[str, object]) -> dict[str, object]:
+        if self._version == "4.0":
+            return compatibility_v4.response_payload(path, payload)
+        return payload
+
+    async def _get[T](
+        self,
+        path: str,
+        query: Mapping[str, str | int | float | bool | None] | None,
+        decode: Callable[[httpx2.Response], T],
+    ) -> T:
         _validate_relative_api_path(path)
         request_ref = str(uuid4())
         with capture_throttling(self._request_gate) as throttle:
@@ -125,15 +154,7 @@ class Action1Transport:
                             query=query,
                             request_ref=request_ref,
                         )
-                        payload = response_object(response)
-                        if not isinstance(payload, dict):
-                            raise InvalidUpstreamResponse("Action1 response must be a JSON object")
-                        result = cast(dict[str, object], payload)
-                        return (
-                            compatibility_v4.response_payload(path, result)
-                            if self._version == "4.0"
-                            else result
-                        )
+                        return decode(response)
                 except (TimeoutError, UpstreamUnavailable) as error:
                     if failure := throttle.failure():
                         raise failure from error
@@ -171,9 +192,7 @@ class Action1Transport:
         await self._select_api(request_ref)
         if self._version == "4.0":
             query = compatibility_v4.request_query(path, query)
-        return await self._send_get(
-            self.api_base_url + path, query=query, request_ref=request_ref, authenticated=True
-        )
+        return await self._send_get(self.api_base_url + path, query=query, request_ref=request_ref)
 
     async def _send_get(
         self,
@@ -181,14 +200,13 @@ class Action1Transport:
         *,
         query: Mapping[str, str | int | float | bool | None] | None,
         request_ref: str,
-        authenticated: bool,
+        allow_missing: bool = False,
     ) -> httpx2.Response:
         reauthenticated = False
         last_transport_error: httpx2.TransportError | None = None
         attempt = 0
         while attempt < self._max_attempts:
-            provider = self._token_provider if authenticated else None
-            access_token = await provider.get_access_token() if provider is not None else None
+            access_token = await self._token_provider.get_access_token()
             await self._request_gate.acquire()
             try:
                 response = await bounded_response(
@@ -196,7 +214,7 @@ class Action1Transport:
                     "GET",
                     path,
                     params=query,
-                    headers={"Authorization": f"Bearer {access_token}"} if access_token else None,
+                    headers={"Authorization": f"Bearer {access_token}"},
                 )
             except httpx2.TransportError as error:
                 last_transport_error = error
@@ -214,11 +232,11 @@ class Action1Transport:
                 attempt += 1
                 continue
 
-            if not authenticated and response.status_code in {401, 404}:
+            if allow_missing and response.status_code == 404:
                 return response
-            if response.status_code == 401 and not reauthenticated and provider is not None:
+            if response.status_code == 401 and not reauthenticated:
                 reauthenticated = True
-                await provider.invalidate_access_token(access_token or "")
+                await self._token_provider.invalidate_access_token(access_token)
                 # One authorization replay is independent of the transient-attempt budget.
                 continue
             if response.status_code == 429:

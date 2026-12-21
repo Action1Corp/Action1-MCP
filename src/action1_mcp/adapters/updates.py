@@ -4,6 +4,7 @@ import hashlib
 import json
 from datetime import date
 from typing import Protocol
+from urllib.parse import quote, urlsplit
 
 from pydantic import BaseModel
 
@@ -14,16 +15,18 @@ from action1_mcp.action1_api.generated.models import (
     ApiMissingUpdatesQuery,
     ApiMissingUpdateWindows,
     ApiRepositoryPackageQuery,
+    ApiRepositoryVersion,
+    ApiRepositoryVersionResponse,
     ApiUpdateEndpointsQuery,
 )
 from action1_mcp.action1_api.generated.models import ApiMissingUpdate as _MissingUpdateRow
 from action1_mcp.action1_api.transport import Action1Transport
-from action1_mcp.exceptions import Action1ObjectNotFound, InvalidUpstreamResponse
+from action1_mcp.adapters.references import validated_action1_reference_path
+from action1_mcp.exceptions import Action1ObjectNotFound, InvalidUpstreamResponse, OversizedObject
 from action1_mcp.limits import (
     DEFAULT_PAGE_LIMIT,
-    MAX_EVIDENCE_MEMBERS,
-    MAX_PAGE_BYTES,
-    json_size,
+    page_budget,
+    page_item_size,
     validate_page_limit,
 )
 from action1_mcp.mcp_models.updates import (
@@ -38,13 +41,17 @@ from action1_mcp.mcp_models.updates import (
 )
 from action1_mcp.pagination import (
     Page,
+    PageBuffer,
     Snapshot,
     StaleContinuation,
     UpdateContinuation,
-    page_has_next,
-    parse_page_total,
+    page_window,
     project_page,
 )
+
+
+class PackageMismatch(InvalidUpstreamResponse):
+    """The package lookup returned an identity other than the requested one."""
 
 
 class UpdatePage(Page[MissingUpdate]):
@@ -97,6 +104,7 @@ class UpdateReader(Protocol):
         *,
         offset: int = 0,
         limit: int = DEFAULT_PAGE_LIMIT,
+        max_bytes: int | None = None,
     ) -> Page[UpdateAffectedEndpoint]: ...
 
 
@@ -158,21 +166,17 @@ class UpdateAdapter:
                     }
                 ),
             )
-        total = parse_page_total(
-            page.total_items, current_offset=offset, returned_item_count=len(page.items)
-        )
-        has_next = page_has_next(page)
         if not page.items and fingerprint is not None:
             raise StaleContinuation()
+        total, has_next = page_window(page, offset, limit)
         if has_next and not page.items:
             raise InvalidUpstreamResponse("Action1 returned an empty update continuation")
-        retained: list[MissingUpdate] = []
-        size = 2
+        retained = PageBuffer[MissingUpdate](page_budget(org_id), limit)
         population = None if minimum_release_date is not None else total
 
         def result(position: UpdateContinuation | None) -> UpdatePage:
             return UpdatePage(
-                items=retained,
+                items=retained.items,
                 next_offset=position.offset if position is not None else None,
                 total_items=population,
                 continuation=position,
@@ -189,23 +193,17 @@ class UpdateAdapter:
                 and (date.fromisoformat(item.release_date) < minimum_release_date)
             ):
                 continue
-            position = UpdateContinuation(offset=offset + index)
-            if len(retained) >= limit:
-                return result(position)
-            cves = _split_cves(row.versions[0].security_cves)
             fragment = _cve_fragment(
                 item,
-                cves,
+                _parse_cves(row.versions[0].security_cves),
                 offset=cve_offset if index == 0 else 0,
-                max_bytes=MAX_PAGE_BYTES - size - bool(retained),
+                max_bytes=retained.available,
             )
-            if fragment is None:
-                if not retained:
+            if fragment is None or not retained.append(fragment[0]):
+                if not retained.items:
                     raise InvalidUpstreamResponse("Action1 update exceeds its byte budget")
-                return result(position)
-            item, next_cve = fragment
-            retained.append(item)
-            size += json_size(item) + (len(retained) > 1)
+                return result(UpdateContinuation(offset=offset + index))
+            _, next_cve = fragment
             if next_cve is not None:
                 return result(
                     UpdateContinuation(
@@ -225,55 +223,85 @@ class UpdateAdapter:
         cve_offset: int | None = 0,
         fingerprint: str | None = None,
     ) -> UpdateVersionPage:
-        """Select one exact version from a repository package's documented version field."""
-        package = await operations.repository_package(
-            self._transport,
-            org_id=org_id,
-            package_id=package_id,
-            query=ApiRepositoryPackageQuery.model_validate({"fields": "versions"}),
-        )
-        if package.id != package_id:
-            raise InvalidUpstreamResponse(
-                "Action1 repository package ID does not match the request"
-            )
-        if package.versions is None:
-            raise InvalidUpstreamResponse("Action1 repository package has no requested versions")
-        matches = [row for row in package.versions if row.id == version_id]
-        if not matches:
+        """Verify version evidence before projecting a bounded CVE fragment."""
+        try:
+            version = await self._repository_version(org_id, package_id, version_id)
+        except Action1ObjectNotFound, PackageMismatch:
             if fingerprint is not None:
-                raise StaleContinuation()
-            raise Action1ObjectNotFound("Action1 update version was not found")
-        if len(matches) != 1:
-            raise InvalidUpstreamResponse("Action1 repository package has duplicate version IDs")
-        version = matches[0]
-        current_fingerprint = _fingerprint(version, identity=package_id)
-        if fingerprint is not None and fingerprint != current_fingerprint:
-            raise StaleContinuation()
-        cves = _split_cves(version.security_cves)
+                raise StaleContinuation() from None
+            raise
         evidence = UpdateVersionEvidence(
             package_id=package_id,
             version_id=version.id,
             version=version.version,
-            release_date=version.release_date or None,
+            release_date=_release_date(version.release_date),
             update_type=version.update_type,
             security_severity=version.security_severity,
             scoped_approvals=tuple(
                 ScopedApproval.model_validate(item, from_attributes=True)
                 for item in (version.scoped_approvals or ())
             ),
-            security_cves_total=_cve_total(version.security_cves, cves),
             minimum_agent_version=version.minimum_agent_version,
         )
+        cves = _parse_cves(version.security_cves)
+        current_fingerprint = _fingerprint(evidence, cves=cves)
+        if fingerprint is not None and fingerprint != current_fingerprint:
+            raise StaleContinuation()
         fragment = _cve_fragment(
             evidence,
             cves,
-            offset=len(cves) if cve_offset is None else cve_offset,
-            max_bytes=MAX_PAGE_BYTES // 2,
+            offset=cve_offset,
+            max_bytes=page_budget() // 2,
         )
         if fragment is None:
             raise InvalidUpstreamResponse("Action1 update version exceeds its byte budget")
         data, next_cve = fragment
         return UpdateVersionPage(data=data, next_offset=next_cve, fingerprint=current_fingerprint)
+
+    async def _repository_version(
+        self, org_id: str, package_id: str, version_id: str
+    ) -> ApiRepositoryVersion | ApiRepositoryVersionResponse:
+        try:
+            package = await operations.repository_package(
+                self._transport,
+                org_id=org_id,
+                package_id=package_id,
+                query=ApiRepositoryPackageQuery.model_validate({"fields": "versions"}),
+            )
+        except OversizedObject:
+            return await self._exact_version(org_id, package_id, version_id)
+        if package.id != package_id:
+            raise PackageMismatch("Action1 repository package ID does not match the request")
+        if package.versions is None:
+            raise InvalidUpstreamResponse("Action1 repository package has no requested versions")
+        matches = [row for row in package.versions if row.id == version_id]
+        if len(matches) > 1:
+            raise InvalidUpstreamResponse("Action1 repository package has duplicate version IDs")
+        if not matches:
+            raise Action1ObjectNotFound("Action1 update version was not found")
+        return matches[0]
+
+    async def _exact_version(
+        self, org_id: str, package_id: str, version_id: str
+    ) -> ApiRepositoryVersionResponse:
+        version = await operations.repository_version(
+            self._transport, org_id=org_id, package_id=package_id, version_id=version_id
+        )
+        if version.id != version_id:
+            raise InvalidUpstreamResponse("Action1 returned a different version")
+        if version.self is not None:
+            base = self._transport.api_base_url
+            path = validated_action1_reference_path(
+                version.self, api_base_url=base, category="repository version"
+            )
+            expected = {
+                f"{urlsplit(base).path}/software-repository/{scope}"
+                f"/{quote(package_id, safe='')}/versions/{quote(version_id, safe='')}"
+                for scope in (quote(org_id, safe=""), "all")
+            }
+            if path not in expected:
+                raise InvalidUpstreamResponse("Action1 returned a different version reference")
+        return version
 
     async def list_affected_endpoints(
         self,
@@ -283,6 +311,7 @@ class UpdateAdapter:
         *,
         offset: int = 0,
         limit: int = DEFAULT_PAGE_LIMIT,
+        max_bytes: int | None = None,
     ) -> Page[UpdateAffectedEndpoint]:
         """Read one bounded page of endpoints missing an exact update version."""
         validate_page_limit(limit)
@@ -303,6 +332,7 @@ class UpdateAdapter:
                 )
                 for item in page.items
             ),
+            max_bytes=max_bytes,
             offset=offset,
             limit=limit,
         )
@@ -314,14 +344,6 @@ def _to_missing_update(
     if len(row.versions) != 1:
         raise InvalidUpstreamResponse("Action1 missing-update row must contain one version")
     version = row.versions[0]
-    if version.release_date:
-        try:
-            parse_date_filter(version.release_date)
-        except ValueError:
-            raise InvalidUpstreamResponse(
-                "Action1 missing-update release date is invalid"
-            ) from None
-    cves = _split_cves(version.security_cves)
     return MissingUpdate(
         package_id=row.id,
         version_id=version.id,
@@ -335,18 +357,17 @@ def _to_missing_update(
             ScopedApproval.model_validate(item, from_attributes=True)
             for item in (version.scoped_approvals or ())
         ),
-        release_date=version.release_date or None,
+        release_date=_release_date(version.release_date),
         sla_deadline=version.update_sla_deadline,
         sla_status=version.update_sla_status or None,
         reboot_needed=row.reboot_needed,
-        security_cves_total=_cve_total(version.security_cves, cves),
         organization_ids=tuple(row.organization_ids or ()),
     )
 
 
-def _fingerprint(value: BaseModel, *, identity: str | None = None) -> str:
+def _fingerprint(value: BaseModel, *, cves: tuple[str, ...] | None = None) -> str:
     payload = json.dumps(
-        [identity, value.model_dump(mode="json", by_alias=True)],
+        [cves, value.model_dump(mode="json", by_alias=True)],
         sort_keys=True,
         separators=(",", ":"),
         ensure_ascii=False,
@@ -354,50 +375,55 @@ def _fingerprint(value: BaseModel, *, identity: str | None = None) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+def _parse_cves(raw: str | None) -> tuple[str, ...] | None:
+    if raw is None or raw.strip() in {"Unknown", "Calculating..."}:
+        return None
+    return tuple(part.strip().upper() for part in raw.split(",") if part.strip())
+
+
 def _cve_fragment[T: MissingUpdate | UpdateVersionEvidence](
-    item: T, cves: tuple[str, ...], *, offset: int, max_bytes: int
+    item: T, cves: tuple[str, ...] | None, *, offset: int | None, max_bytes: int
 ) -> tuple[T, int | None] | None:
+    total = None if cves is None else len(cves)
+    cves = cves or ()
+    if offset is None:
+        offset = len(cves)
     if offset < 0 or offset > len(cves):
         raise StaleContinuation()
-    values = item.model_dump() | {"security_cves_offset": offset}
-    size = json_size(values)
-    if size > max_bytes:
+    values = item.model_dump()
+    values["cves"].update(offset=offset, total=total)
+    available = max_bytes - page_item_size(values)
+    if available < 0:
         return None
-    retained: list[str] = []
+    retained = PageBuffer[str](available + page_item_size(values["cves"]["ids"]))
     for cve in cves[offset:]:
-        next_size = size + json_size(cve) + bool(retained)
-        if next_size > max_bytes or len(retained) >= MAX_EVIDENCE_MEMBERS:
-            if not retained:
+        if not retained.append(cve):
+            if not retained.items:
                 return None
             break
-        retained.append(cve)
-        size = next_size
-    end = offset + len(retained)
-    evidence = type(item).model_validate(
-        values
-        | {
-            "security_cves": tuple(retained),
-            "security_cves_partial": offset > 0 or end < len(cves),
-        }
-    )
-    return evidence, end if end < len(cves) else None
+    end = offset + len(retained.items)
+    values["cves"]["ids"] = tuple(retained.items)
+    return type(item).model_validate(values), end if end < len(cves) else None
 
 
-def _cve_total(value: str | None, cves: tuple[str, ...]) -> int | None:
-    return None if value is None or value.strip() in {"Unknown", "Calculating..."} else len(cves)
-
-
-def _split_cves(value: str | None) -> tuple[str, ...]:
-    if value is None or value.strip() in {"Unknown", "Calculating..."}:
-        return ()
-    return tuple(part.strip().upper() for part in value.split(",") if part.strip())
+def _release_date(value: str | None) -> str | None:
+    if not value:
+        return None
+    try:
+        parse_date_filter(value)
+    except ValueError:
+        raise InvalidUpstreamResponse("Action1 returned an invalid release date") from None
+    return value
 
 
 def parse_date_filter(value: str | None) -> date | None:
     if value is None:
         return None
     try:
-        return date.fromisoformat(value)
+        parsed = date.fromisoformat(value)
+        if parsed.isoformat() != value:
+            raise ValueError
+        return parsed
     except ValueError as error:
         raise ValueError("released_since and release dates must use YYYY-MM-DD") from error
 

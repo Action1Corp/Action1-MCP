@@ -82,8 +82,8 @@ def register_report_tools(
     ) -> ToolResult[ReportRunEvidence]:
         """Read current rows of one saved report.
 
-        Rows, source freshness and generation counters may be incomplete. Computed risk summaries
-        use action1_get_fleet_brief.
+        Use returned for this page and generation for all requests. Freshness may be unknown.
+        For fleet risk or vulnerability counts use action1_get_fleet_brief.
         """
         cursors = CursorCodec.for_context(ctx)
         org = resolve_organization_id(org_id, settings.allowed_org_ids)
@@ -107,16 +107,17 @@ def register_report_tools(
                     "summary rows may omit freshness; retry with include_details=true and omit "
                     "cursor to start a new traversal; detail rows may still have unknown freshness"
                 )
-        if evidence.total_errors:
+        if evidence.generation.errors:
             warnings.append("report generation contains errors; use action1_get_report_status")
         fields_partial = any(row.fields_partial for row in evidence.rows)
         if fields_partial:
             warnings.append("one or more report rows exceeded field bounds")
         return ToolResult.build(
             data=evidence,
+            total_items=snapshot.total_items,
             org_ids=(org,),
             warnings=tuple(warnings),
-            partial=live_only is True or bool(evidence.total_errors) or fields_partial,
+            partial=live_only is True or bool(evidence.generation.errors) or fields_partial,
             next_cursor=cursors.encode(snapshot.next_offset),
         )
 
@@ -192,7 +193,7 @@ def register_report_tools(
             warnings=tuple(warnings),
             partial=fields_partial or live_only is True,
             next_cursor=cursors.encode(snapshot.next_offset),
-            total_items=snapshot.data.total_rows,
+            total_items=snapshot.total_items,
         )
 
     for name, title, handler in (

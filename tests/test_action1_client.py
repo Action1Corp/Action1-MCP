@@ -250,4 +250,4 @@ async def test_authorization_replay_has_one_separate_bounded_slot(
                 await api.get_json_object("/me")
     assert get_calls == expected_gets
     assert token_calls == expected_tokens
-    assert gate.count == get_calls + token_calls + 2
+    assert gate.count == get_calls + token_calls + 1

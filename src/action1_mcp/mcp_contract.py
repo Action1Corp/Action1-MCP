@@ -26,8 +26,9 @@ from mcp.types.version import (
 )
 from pydantic import JsonValue, ValidationError
 
-from action1_mcp.exceptions import Action1MCPError, InvalidUpstreamResponse
+from action1_mcp.exceptions import Action1MCPError, InvalidUpstreamResponse, OversizedPage
 from action1_mcp.failure_disposition import failure_disposition
+from action1_mcp.limits import TEXT_EVIDENCE
 from action1_mcp.mcp_cursors import CursorCodec, cursor_values
 from action1_mcp.mcp_models.context import Action1ConnectionInfo
 from action1_mcp.mcp_models.inputs import InputIssue
@@ -80,6 +81,14 @@ class Action1MCPServer(MCPServer[object]):
     async def _enforce_protocol(
         self, ctx: ServerRequestContext[object, object], call_next: CallNext
     ) -> HandlerResult:
+        """Check protocol support and select the request's evidence format.
+
+        Added 2026-12-16 because Claude Desktop Chat drops local structuredContent
+        (https://github.com/anthropics/claude-ai-mcp/issues/563). Once all supported
+        Chat versions can read results and resume with next_cursor from structuredContent
+        alone, remove the claude-ai check, TEXT_EVIDENCE, the JSON text fallback,
+        dual-copy page sizing and fallback-specific tests. Keep the final result byte limit.
+        """
         initializing = ctx.method == "initialize"
         requested = (
             InitializeRequestParams.model_validate(ctx.params or {}, by_name=False).protocol_version
@@ -99,7 +108,9 @@ class Action1MCPServer(MCPServer[object]):
             )
         if not initializing and ctx.session.client_capabilities is not None:
             self._readiness.accept_protocol()
-        result = await call_next(ctx)
+        client = ctx.session.client_params
+        with TEXT_EVIDENCE.set(client is not None and client.client_info.name == "claude-ai"):
+            result = await call_next(ctx)
         if initializing:
             self._readiness.accept_protocol()
         return result
@@ -154,6 +165,17 @@ class Action1MCPServer(MCPServer[object]):
                                 name, cast(ToolResult[object] | Action1ConnectionInfo, evidence)
                             )
                         return evidence
+                    except OversizedPage as error:
+                        if name not in {"action1_list_endpoints", "action1_list_group_members"}:
+                            raise
+                        return _failure_result(
+                            name,
+                            error,
+                            recovery=(
+                                "For a new request use a smaller limit with the same filters "
+                                "and cursor, if any."
+                            ),
+                        )
                     except ValidationError:
                         raise InvalidUpstreamResponse(
                             "Action1 evidence exceeds its public contract"
@@ -280,7 +302,11 @@ def _compact_schema(schema: dict[str, JsonValue], *, output: bool) -> dict[str, 
 
 
 def _failure_result(
-    operation: str, error: Exception, issues: tuple[InputIssue, ...] = ()
+    operation: str,
+    error: Exception,
+    issues: tuple[InputIssue, ...] = (),
+    *,
+    recovery: str | None = None,
 ) -> CallToolResult | None:
     disposition = failure_disposition(error)
     if disposition is None:
@@ -294,6 +320,8 @@ def _failure_result(
         error_details["issues"] = [issue.model_dump(mode="json") for issue in issues]
     if disposition.category == "authentication":
         error_details["recovery"] = _AUTHENTICATION_RECOVERY
+    elif recovery:
+        error_details["recovery"] = recovery
     message = _failure_message(disposition.category, error_details)
     if issues:
         message += " " + " ".join(f"{issue.field}: {issue.requirement}" for issue in issues)
@@ -327,6 +355,8 @@ def _failure_message(category: str, details: Mapping[str, object]) -> str:
     if category == "upstream_request":
         return "Action1 rejected this request. Do not retry unchanged."
     if category == "upstream_contract":
+        if "recovery" in details:
+            return f"Action1 page exceeded the response size limit. {details['recovery']}"
         return "The MCP server could not validate Action1's response. Do not retry unchanged."
     if category == "rate_limited":
         retry_after = details.get("retry_after")

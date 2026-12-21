@@ -1,12 +1,13 @@
 """Bounded evidence pages and explicit continuation positions."""
 
-from collections.abc import Iterable, Sequence
-from typing import Literal, Protocol, Self
+from collections.abc import Callable, Iterable, Sequence
+from typing import Literal, NamedTuple, Protocol, Self, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from action1_mcp.action1_api.contracts import PagePrefix
 from action1_mcp.exceptions import Action1MCPError, InvalidUpstreamResponse
-from action1_mcp.limits import MAX_EVIDENCE_MEMBERS, MAX_PAGE_BYTES, json_size
+from action1_mcp.limits import MAX_EVIDENCE_MEMBERS, page_budget, page_item_size
 
 
 class Page[T](BaseModel):
@@ -17,15 +18,18 @@ class Page[T](BaseModel):
     total_items: int | None = None
 
 
-class UpstreamPage[T](Protocol):
-    """Pagination metadata shared by generated Action1 page models."""
+class UpstreamPage(Protocol):
+    """Common fields on full and abridged Action1 responses."""
 
     @property
-    def items(self) -> Sequence[T]: ...
+    def items(self) -> Sequence[object]: ...
 
     @property
     def total_items(self) -> str | None: ...
 
+
+@runtime_checkable
+class LinkedPage(Protocol):
     @property
     def next_page(self) -> str | None: ...
 
@@ -33,11 +37,70 @@ class UpstreamPage[T](Protocol):
     def model_fields_set(self) -> set[str]: ...
 
 
-def page_has_next[T](source: UpstreamPage[T]) -> bool:
-    """Interpret omission and empty links without accepting an explicit null marker."""
-    if source.next_page is None and "next_page" in source.model_fields_set:
-        raise InvalidUpstreamResponse("Action1 returned a null continuation marker")
-    return bool(source.next_page)
+class PageWindow(NamedTuple):
+    total: int | None
+    has_next: bool
+
+
+def page_window(
+    source: UpstreamPage | PagePrefix[UpstreamPage],
+    offset: int,
+    limit: int,
+    *,
+    allow_lower_bound: bool = False,
+) -> PageWindow:
+    """Reconcile the original row count, validated prefix, population and optional link."""
+    if isinstance(source, PagePrefix):
+        count = source.source_count
+        source = source.page
+    else:
+        count = len(source.items)
+    total = parse_page_total(
+        source.total_items,
+        current_offset=offset,
+        returned_item_count=count,
+        allow_lower_bound=allow_lower_bound,
+    )
+    if isinstance(source, LinkedPage):
+        if source.next_page is None and "next_page" in source.model_fields_set:
+            raise InvalidUpstreamResponse("Action1 returned a null continuation marker")
+        linked = bool(source.next_page)
+    elif total is None:
+        raise InvalidUpstreamResponse("Action1 abridged page is missing its required total")
+    else:
+        linked = False
+    if total is None:
+        return PageWindow(
+            None, linked or source.total_items is not None or count > len(source.items)
+        )
+    if linked and count <= limit and offset + count == total:
+        raise InvalidUpstreamResponse("Action1 continuation exceeds its total")
+    return PageWindow(total, offset + len(source.items) < total)
+
+
+class PageBuffer[T]:
+    """Accumulate whole JSON array elements, including separators and any repeated scope."""
+
+    def __init__(self, max_bytes: int, limit: int = MAX_EVIDENCE_MEMBERS) -> None:
+        self.items: list[T] = []
+        self._limit = min(limit, MAX_EVIDENCE_MEMBERS)
+        self._remaining = max_bytes - page_item_size(())
+
+    @property
+    def available(self) -> int:
+        if len(self.items) >= self._limit:
+            return 0
+        return self._remaining - bool(self.items)
+
+    def append(self, item: T, *, scope_id: str | None = None) -> bool:
+        size = page_item_size(item)
+        if scope_id is not None:
+            size += page_item_size(scope_id) + 1
+        if size > self.available:
+            return False
+        self._remaining = self.available - size
+        self.items.append(item)
+        return True
 
 
 def bounded_page[T](
@@ -47,57 +110,59 @@ def bounded_page[T](
     has_next: bool,
     limit: int = MAX_EVIDENCE_MEMBERS,
     total_items: int | None = None,
-    max_bytes: int = MAX_PAGE_BYTES,
+    max_bytes: int | None = None,
+    scope_id: Callable[[T], str] | None = None,
 ) -> Page[T]:
     """Bound complete rows while preserving consumed source positions through local filters."""
-    retained: list[T] = []
-    size = 2
+    rows = PageBuffer[T](page_budget() if max_bytes is None else max_bytes, limit)
     consumed = 0
     for item in items:
-        if item is not None:
-            next_size = size + json_size(item) + bool(retained)
-            if next_size > max_bytes or len(retained) >= min(limit, MAX_EVIDENCE_MEMBERS):
-                if not retained:
-                    raise InvalidUpstreamResponse("Action1 record exceeds its byte budget")
-                return Page(
-                    items=retained,
-                    next_offset=offset + consumed,
-                    total_items=total_items,
-                )
-            retained.append(item)
-            size = next_size
+        if item is not None and not rows.append(
+            item, scope_id=scope_id(item) if scope_id else None
+        ):
+            if not rows.items:
+                raise InvalidUpstreamResponse("Action1 record exceeds its byte budget")
+            has_next = True
+            break
         consumed += 1
     if has_next and consumed == 0:
         raise InvalidUpstreamResponse("Action1 returned an invalid paginated response")
     return Page(
-        items=retained,
+        items=rows.items,
         next_offset=offset + consumed if has_next else None,
         total_items=total_items,
     )
 
 
-def project_page[T, U](
-    source: UpstreamPage[T],
-    items: Iterable[U | None],
+def bounded_prefix[T](
+    items: Iterable[T], *, max_bytes: int | None = None, scope_id: Callable[[T], str] | None = None
+) -> tuple[list[T], bool]:
+    """Bound a snapshot using the same complete-row policy as paginated evidence."""
+    page = bounded_page(items, offset=0, has_next=False, max_bytes=max_bytes, scope_id=scope_id)
+    return page.items, page.next_offset is not None
+
+
+def project_page[T](
+    source: UpstreamPage | PagePrefix[UpstreamPage],
+    items: Iterable[T | None],
     *,
     offset: int,
     limit: int,
+    max_bytes: int | None = None,
     filtered: bool = False,
     allow_lower_bound: bool = False,
-) -> Page[U]:
-    """Project validated rows while preserving raw-row continuation and population semantics."""
-    total = parse_page_total(
-        source.total_items,
-        current_offset=offset,
-        returned_item_count=len(source.items),
-        allow_lower_bound=allow_lower_bound,
-    )
+    scope_id: Callable[[T], str] | None = None,
+) -> Page[T]:
+    """Validate the population before discarding filtered or over-budget rows."""
+    total, has_next = page_window(source, offset, limit, allow_lower_bound=allow_lower_bound)
     return bounded_page(
         items,
         offset=offset,
         limit=limit,
+        max_bytes=max_bytes,
+        scope_id=scope_id,
         total_items=None if filtered else total,
-        has_next=page_has_next(source),
+        has_next=has_next,
     )
 
 
@@ -115,7 +180,10 @@ def parse_page_total(
         if allow_lower_bound:
             return None
         raise InvalidUpstreamResponse("Action1 returned an inexact page total")
-    total = int(value)
+    try:
+        total = int(value)
+    except ValueError:
+        raise InvalidUpstreamResponse("Action1 returned an invalid page total") from None
     if current_offset + returned_item_count > total:
         raise InvalidUpstreamResponse("Action1 returned an inconsistent page total")
     return total
@@ -125,7 +193,32 @@ class Snapshot[T](BaseModel):
     """One evidence object with its next raw source position."""
 
     data: T
+    total_items: int | None = Field(default=None, ge=0)
     next_offset: int | None = Field(default=None, ge=0)
+
+
+def project_snapshot[T, U](
+    source: UpstreamPage,
+    items: Iterable[T | None],
+    assemble: Callable[[Page[T]], U],
+    *,
+    org_id: str,
+    offset: int,
+    limit: int,
+    filtered: bool = False,
+    allow_lower_bound: bool = False,
+) -> Snapshot[U]:
+    """Size the fixed result with an empty page, then assemble it with the rows that fit."""
+    page = project_page(
+        source,
+        items,
+        offset=offset,
+        limit=limit,
+        filtered=filtered,
+        allow_lower_bound=allow_lower_bound,
+        max_bytes=page_budget(org_id, assemble(Page[T](items=[]))),
+    )
+    return Snapshot(data=assemble(page), total_items=page.total_items, next_offset=page.next_offset)
 
 
 class StaleContinuation(Action1MCPError):

@@ -34,21 +34,9 @@ sys.addaudithook(deny_network)
 async def mock_response(
     _transport: httpx2.AsyncHTTPTransport, request: httpx2.Request
 ) -> httpx2.Response:
-    if request.method == "GET" and "Authorization" not in request.headers:
-        if request.url.path == "/api/4.0/me":
-            return httpx2.Response(404)
-        if request.url.path == "/api/3.0/me":
-            return httpx2.Response(
-                401,
-                json={
-                    "id": "0",
-                    "type": "Error",
-                    "status": 401,
-                    "developer_message": "Unauthorized",
-                    "user_message": "Unauthorized",
-                },
-            )
     match (request.method, request.url.path):
+        case ("GET", "/api/4.0/enterprise"):
+            return httpx2.Response(404)
         case ("POST", "/api/3.0/oauth2/token"):
             return httpx2.Response(
                 200, json={"access_token": "synthetic-token", "expires_in": 3600}

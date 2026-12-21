@@ -58,13 +58,14 @@ class ToolResult[T](BoundedModel):
         org_ids: tuple[str, ...] = (),
         warnings: tuple[str, ...] = (),
         next_cursor: str | None = None,
+        continuation_warning: str = "collection is partial; continue with next_cursor",
         total_items: int | None = None,
         partial: bool = False,
         unknown: bool = False,
     ) -> ToolResult[U]:
         """Derive collection state and continuation guidance from collected evidence."""
         if next_cursor is not None:
-            warnings = (*warnings, "collection is partial; continue with next_cursor")
+            warnings = (*warnings, continuation_warning)
         return ToolResult[U](
             data=data,
             org_ids=org_ids,

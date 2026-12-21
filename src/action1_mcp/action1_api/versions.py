@@ -1,6 +1,5 @@
-"""Anonymous, fail-closed discovery of supported Action1 API routes."""
+"""Select the customer API from the authenticated enterprise response."""
 
-from collections.abc import Awaitable, Callable
 from typing import Literal, cast
 
 import httpx2
@@ -11,25 +10,22 @@ from action1_mcp.exceptions import InvalidUpstreamResponse
 type ApiVersion = Literal["3.0", "4.0"]
 
 
-async def discover_version(
-    probe: Callable[[ApiVersion], Awaitable[httpx2.Response]],
-) -> ApiVersion:
-    """Prefer v4; only its missing route permits a separate v3 identity probe."""
-    for version in ("4.0", "3.0"):
-        response = await probe(version)
-        if response.status_code == 404 and version == "4.0":
-            continue
-        if response.status_code == 401:
-            decoded = response_object(response)
-            payload = cast(dict[str, object], decoded) if isinstance(decoded, dict) else {}
-            if (
-                payload.get("type") == "Error"
-                and payload.get("status") == 401
-                and all(
-                    isinstance(payload.get(field), str)
-                    for field in ("id", "developer_message", "user_message")
-                )
-            ):
-                return version
-        raise InvalidUpstreamResponse("Action1 API version could not be determined")
-    raise InvalidUpstreamResponse("Action1 API version could not be determined")
+def enterprise_version(response: httpx2.Response) -> ApiVersion:
+    if response.status_code == 404:
+        return "3.0"
+    if response.status_code != 200:
+        raise InvalidUpstreamResponse("Unexpected Action1 enterprise response status")
+    payload = response_object(response)
+    if not isinstance(payload, dict):
+        raise InvalidUpstreamResponse("Expected an Action1 enterprise object")
+    match cast(dict[str, object], payload):
+        case {"etp_enabled": "yes"}:
+            return "4.0"
+        case {"etp_enabled": "no"}:
+            return "3.0"
+        case {"etp_enabled": flag} if flag is not None:
+            raise InvalidUpstreamResponse("Unexpected Action1 ETP status")
+        case {"type": "Enterprise", "id": str(identity)} if identity.strip():
+            return "3.0"
+        case _:
+            raise InvalidUpstreamResponse("Action1 API version could not be determined")

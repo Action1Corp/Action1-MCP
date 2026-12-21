@@ -17,13 +17,11 @@ from action1_mcp.exceptions import (
 from action1_mcp.limits import (
     DEFAULT_PAGE_LIMIT,
     MAX_EVIDENCE_MEMBERS,
-    MAX_PAGE_BYTES,
     MAX_PAGE_LIMIT,
-    json_size,
     validate_page_limit,
 )
 from action1_mcp.mcp_models.context import OrganizationSummary, SearchResult
-from action1_mcp.pagination import Page, bounded_page, page_has_next, parse_page_total
+from action1_mcp.pagination import Page, bounded_page, page_window
 
 MAX_ORGANIZATION_PAGES = 20
 MAX_SEARCH_RESULTS = 10
@@ -93,10 +91,11 @@ class ContextAdapter:
             if not normalized_query or normalized_query in organization.name.casefold()
         ]
         return bounded_page(
-            filtered[offset : offset + limit],
+            filtered[offset:],
             offset=offset,
             limit=limit,
-            has_next=offset + limit < len(filtered),
+            has_next=False,
+            scope_id=lambda organization: organization.id,
         )
 
     async def search(
@@ -137,9 +136,7 @@ class ContextAdapter:
                     {"from": offset, "limit": MAX_PAGE_LIMIT}
                 ),
             )
-            total = parse_page_total(
-                page.total_items, current_offset=offset, returned_item_count=len(page.items)
-            )
+            total, has_next = page_window(page, offset, MAX_PAGE_LIMIT)
             if self._allowed_org_ids is None and total is None:
                 raise ReadinessValidationFailed("Action1 organization catalog has no exact total")
             if expected_total is not None and total != expected_total:
@@ -156,22 +153,12 @@ class ContextAdapter:
                             id=organization_id, name=item.name, description=item.description or ""
                         ),
                     )
-            if (
-                len(organizations) > MAX_EVIDENCE_MEMBERS
-                or json_size(tuple(organizations)) > MAX_PAGE_BYTES
-            ):
+            if len(organizations) > MAX_EVIDENCE_MEMBERS:
                 raise ReadinessValidationFailed(
                     "Action1 organization scope exceeds its evidence budget"
                 )
             offset += len(page.items)
-            has_next = page_has_next(page)
-            if total is not None and offset == total:
-                if has_next:
-                    raise ReadinessValidationFailed(
-                        "Action1 organization continuation exceeds its total"
-                    )
-                return tuple(organizations.values())
-            if total is None and not has_next:
+            if not has_next:
                 return tuple(organizations.values())
             if not page.items:
                 raise ReadinessValidationFailed("Action1 organization catalog is incomplete")

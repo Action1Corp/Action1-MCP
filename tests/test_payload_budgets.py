@@ -1,17 +1,22 @@
 """Resource boundaries preserve evidence, continuation, and safe failure behavior."""
 
 import gzip
+import json
 from collections.abc import AsyncIterator
 from typing import cast
+from uuid import UUID
 
 import anyio
 import httpx2
 import pytest
 from mcp import Client
+from mcp.types import Implementation, TextContent
 from pydantic import JsonValue
 
 from action1_mcp.action1_api.response_body import bounded_response, response_object
 from action1_mcp.action1_api.transport import Action1Transport
+from action1_mcp.adapters.automations import AutomationAdapter
+from action1_mcp.adapters.context import ContextAdapter
 from action1_mcp.exceptions import InvalidUpstreamResponse
 from action1_mcp.limits import (
     MAX_EVIDENCE_MEMBERS,
@@ -21,20 +26,29 @@ from action1_mcp.limits import (
     MAX_RESULT_BYTES,
     json_size,
 )
+from action1_mcp.mcp_models.automations import AutomationDefinition
+from action1_mcp.mcp_models.context import Action1ConnectionInfo
 from action1_mcp.mcp_models.endpoints import EndpointSummary
-from action1_mcp.mcp_models.reports import ReportFilters
+from action1_mcp.mcp_models.reports import ReportFilters, ReportRunEvidence
 from action1_mcp.mcp_models.results import ToolResult
 from action1_mcp.mcp_models.vulnerabilities import VulnerabilitySeverityFilter
-from action1_mcp.mcp_models.workflows import FleetBrief, FleetOrganizationBrief
+from action1_mcp.mcp_models.workflows import (
+    Finding,
+    FleetBrief,
+    FleetEndpoints,
+    FleetOrganizationBrief,
+)
 from action1_mcp.mcp_output import bounded_result
-from action1_mcp.pagination import bounded_page
+from action1_mcp.pagination import Page, bounded_page
 from action1_mcp.workflows import OperationalWorkflowService
 from tests.support.api_version import versioned_api
 from tests.support.endpoints import make_endpoints_client
+from tests.support.http import mock_api
 from tests.support.public_contracts import settings
 from tests.support.reports import make_reports_client
 from tests.support.server import (
     DelayedContextReader,
+    OrganizationCatalog,
     create_test_server,
     make_partial_inventory_reader,
 )
@@ -163,6 +177,166 @@ def test_byte_prefix_preserves_filtered_source_offsets(bound: str) -> None:
     assert page.items == [row] and page.next_offset == 10
 
 
+@pytest.mark.anyio
+async def test_chat_connection_pages_preserve_the_full_effective_scope() -> None:
+    ids = [str(UUID(int=i)) for i in range(1_000)]
+    configuration = settings().model_copy(update={"allowed_org_ids": ()})
+    server = create_test_server(
+        configuration,
+        make_partial_inventory_reader(),
+        ContextAdapter(OrganizationCatalog(ids), configuration),
+    )
+    chat = Implementation(name="claude-ai", version="1")
+    async with Client(server, client_info=chat, mode="legacy") as client:
+        received: list[str] = []
+        arguments: dict[str, JsonValue] = {}
+        while True:
+            result = await client.call_tool("action1_get_connection_info", arguments)
+            assert not result.is_error
+            (block,) = result.content
+            assert (
+                isinstance(block, TextContent)
+                and json.loads(block.text) == result.structured_content
+            )
+            info = Action1ConnectionInfo.model_validate_json(block.text)
+            assert info.allowed_org_ids
+            received.extend(info.allowed_org_ids)
+            if info.next_cursor is None:
+                break
+            assert len(received) < len(ids)
+            arguments["cursor"] = info.next_cursor
+        assert arguments and received == ids
+        audit = await client.call_tool(
+            "action1_list_audit_events",
+            {"time_from": "2026-08-01_00-00-00", "time_to": "2026-08-28_23-59-59"},
+        )
+        assert not audit.is_error and audit.structured_content
+        assert audit.structured_content["org_ids"] == [ids[0]]
+        assert str(len(ids)) in str(audit.structured_content["warnings"])
+
+
+@pytest.mark.anyio
+async def test_chat_text_preserves_paginated_evidence() -> None:
+    rows = [EndpointSummary(id=str(i), name='節"' * 300) for i in range(25)]
+
+    async def inventory(_org: str, *, offset: int, **_filters: object) -> Page[EndpointSummary]:
+        return bounded_page(rows[offset:], offset=offset, has_next=False, total_items=len(rows))
+
+    reader = make_partial_inventory_reader()
+    reader.list_endpoints.side_effect = inventory
+    server = create_test_server(settings(), reader)
+    chat = Implementation(name="claude-ai", version="0.1.0")
+    async with Client(server, client_info=chat, mode="legacy") as client:
+        received: list[EndpointSummary] = []
+        arguments: dict[str, JsonValue] = {}
+        for _ in range(3):
+            result = await client.call_tool("action1_list_endpoints", arguments)
+            assert not result.is_error
+            assert (
+                len(result.model_dump_json(by_alias=True, exclude_none=True).encode())
+                <= MAX_RESULT_BYTES
+            )
+            (block,) = result.content
+            assert isinstance(block, TextContent)
+            assert json.loads(block.text) == result.structured_content
+            page = ToolResult[list[EndpointSummary]].model_validate_json(block.text)
+            received.extend(page.data)
+            if page.next_cursor is None:
+                break
+            arguments["cursor"] = page.next_cursor
+        else:
+            pytest.fail("chat continuation did not terminate")
+        assert arguments and received == rows
+
+
+@pytest.mark.anyio
+async def test_chat_report_preserves_filters_and_every_row_across_byte_limits() -> None:
+    rows = [{"id": str(i), "fields": {"Name": "x" * 900}} for i in range(50)]
+    query = "節" * MAX_INPUT_TEXT
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        offset = int(request.url.params["from"])
+        return httpx2.Response(200, json={"items": rows[offset:], "total_items": str(len(rows))})
+
+    async with (
+        make_reports_client(mock_api(respond)) as reader,
+        Client(
+            create_test_server(settings(), report_reader=reader),
+            client_info=Implementation(name="claude-ai", version="1"),
+            mode="legacy",
+        ) as client,
+    ):
+        received: list[str] = []
+        arguments: dict[str, JsonValue] = {"report_id": "r", "query": query}
+        while True:
+            result = await client.call_tool("action1_get_report_snapshot", arguments)
+            assert not result.is_error
+            (block,) = result.content
+            assert (
+                isinstance(block, TextContent)
+                and json.loads(block.text) == result.structured_content
+            )
+            page = ToolResult[ReportRunEvidence].model_validate_json(block.text)
+            assert page.data.applied_filters.query == query
+            assert page.data.rows and page.total_items == len(rows)
+            received.extend(row.row_id for row in page.data.rows)
+            if page.next_cursor is None:
+                break
+            assert len(received) < len(rows)
+            arguments["cursor"] = page.next_cursor
+        assert received == [row["id"] for row in rows]
+
+
+@pytest.mark.anyio
+async def test_chat_definition_keeps_settings_and_marks_capped_collections() -> None:
+    schedule = "節" * MAX_EVIDENCE_TEXT
+    actions: list[dict[str, JsonValue]] = [
+        {"id": str(i), "name": "x" * 1900, "template_id": "reboot", "params": []} for i in range(7)
+    ]
+    targets = [{"id": str(i) + "g" * 1900, "type": "EndpointGroup"} for i in range(7)]
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            200,
+            json={
+                "id": "a",
+                "name": "Patch",
+                "settings": schedule,
+                "actions": actions,
+                "endpoints": targets,
+            },
+        )
+
+    async with httpx2.AsyncClient(transport=mock_api(respond)) as http:
+        reader = AutomationAdapter(Action1Transport(settings(), http))
+        server = create_test_server(settings(), automation_reader=reader)
+        chat = Implementation(name="claude-ai", version="1")
+        async with Client(server, client_info=chat, mode="legacy") as client:
+            result = await client.call_tool(
+                "action1_get_automation_definition", {"automation_id": "a"}
+            )
+    assert not result.is_error
+    page = ToolResult[AutomationDefinition].model_validate(result.structured_content)
+    assert page.completeness == "partial" and page.next_cursor is None
+    assert page.data.settings == schedule
+    assert page.data.actions_partial and 0 < len(page.data.actions) < len(actions)
+    assert page.data.targets_partial and 0 < len(page.data.targets) < len(targets)
+
+
+@pytest.mark.anyio
+async def test_code_client_receives_evidence_only_in_structured_content() -> None:
+    server = create_test_server(settings(), make_partial_inventory_reader())
+    code = Implementation(name="claude-code", version="1")
+    async with Client(server, client_info=code, mode="legacy") as client:
+        result = await client.call_tool("action1_list_endpoints", {})
+    assert result.structured_content is not None
+    page = ToolResult[list[EndpointSummary]].model_validate(result.structured_content)
+    (block,) = result.content
+    assert isinstance(block, TextContent)
+    assert page.result_id in block.text and page.data[0].name not in block.text
+    assert page.next_cursor and page.next_cursor not in block.text
+
+
 def test_complete_result_budget_includes_protocol_and_text() -> None:
     evidence = ToolResult[dict[str, JsonValue]](
         data={"rows": ["é" * 2_000 for _ in range(16)], "padding": ""},
@@ -220,8 +394,8 @@ async def test_filtered_final_pages_resume_without_losing_evidence(kind: str) ->
                     "org-1", "r", filters=ReportFilters(live_only=True), offset=offset
                 )
                 identities.extend(item.row_id for item in snapshot.data.rows)
-                assert snapshot.data.returned_live_rows == len(snapshot.data.rows)
-                assert snapshot.data.total_rows is None
+                assert snapshot.data.returned.live == len(snapshot.data.rows)
+                assert snapshot.total_items is None
                 offset = snapshot.next_offset
             if offset is None:
                 break
@@ -260,12 +434,19 @@ async def test_nonpaginated_snapshot_marks_unreturned_organizations_partial(
     ) -> FleetBrief:
         return FleetBrief(
             window_days=window_days,
-            severity=severity,
             organizations=tuple(
                 FleetOrganizationBrief(
                     org_id=org_id,
-                    disconnected_count=20,
-                    disconnected_endpoint_ids=tuple(f"{i}:" + "x" * 1_000 for i in range(20)),
+                    endpoints=FleetEndpoints(
+                        total=20,
+                        sampled=20,
+                        disconnected=Finding(
+                            count=20, ids=tuple(f"{i}:" + "x" * 1_000 for i in range(20))
+                        ),
+                        stale=Finding(count=0, ids=()),
+                        reboot=Finding(count=0, ids=()),
+                        unknown=Finding(count=0, ids=()),
+                    ),
                 )
                 for org_id in org_ids
             ),
@@ -273,10 +454,16 @@ async def test_nonpaginated_snapshot_marks_unreturned_organizations_partial(
 
     monkeypatch.setattr(OperationalWorkflowService, "get_fleet_brief", brief)
     configured = settings().model_copy(update={"allowed_org_ids": ("org-1", "org-2")})
-    async with Client(create_test_server(configured, make_partial_inventory_reader())) as client:
+    async with Client(
+        create_test_server(configured, make_partial_inventory_reader()),
+        client_info=Implementation(name="claude-ai", version="1"),
+        mode="legacy",
+    ) as client:
         result = await client.call_tool("action1_get_fleet_brief", {"org_ids": ["org-1", "org-2"]})
     assert not result.is_error
     evidence = cast(dict[str, JsonValue], result.structured_content)
+    (block,) = result.content
+    assert isinstance(block, TextContent) and json.loads(block.text) == evidence
     assert evidence["completeness"] == "partial"
     assert evidence["next_cursor"] is None
     assert evidence["org_ids"] == ["org-1"]
@@ -284,7 +471,8 @@ async def test_nonpaginated_snapshot_marks_unreturned_organizations_partial(
     assert data["partial"] is True
     organizations = cast(list[dict[str, JsonValue]], data["organizations"])
     assert len(organizations) == 1
-    assert organizations[0]["disconnected_count"] == 20
+    endpoints = FleetEndpoints.model_validate(organizations[0]["endpoints"])
+    assert endpoints.disconnected.count == 20
 
 
 def test_protocol_result_enforces_evidence_field_and_collection_bounds() -> None:

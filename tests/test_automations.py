@@ -177,7 +177,7 @@ async def test_exact_automation_reads_map_definition_details_and_deployments() -
     assert definition.targets[0].target_id == "group-1"
     assert details.steps[0].failure_category == "install"
     assert details.steps[0].model_dump().get("description") is None
-    assert deployments.statuses[0].success_rate == 75
+    assert deployments.data.statuses[0].success_rate == 75
     assert deployments.total_items == 1
     assert observed_paths == [
         "/api/3.0/automations/schedules/org%2F1/automation%2F1",

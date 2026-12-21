@@ -14,12 +14,6 @@ from pydantic import (
 
 from action1_mcp.action1_api.contracts import WireModel
 
-type EndpointsCount = Annotated[StrictInt, Field(ge=0)]
-
-
-type EndpointsCount1 = Annotated[StrictStr, Field(pattern="^[0-9]+$")]
-
-
 type ApiApprovalStatus = Literal["New", "Approved", "Declined"]
 
 
@@ -37,63 +31,31 @@ class ApiAuditEventsQuery(WireModel):
     timeto: StrictStr | None = None
 
 
+class ApiAutoReboot(WireModel):
+    auto_reboot: Literal["yes"] | None = None
+    message_text: StrictStr | None = None
+    show_message: Literal["yes", "no"] | None = None
+    timeout: StrictInt | StrictFloat | None = None
+
+
 type ApiAutoUninstallPackage = dict[
     Annotated[str, StringConstraints(pattern=r"^name:(.*)\.(exe|msi|msix)$", strict=True)],
     StrictStr,
 ]
 
 
-type ExcludedUpdate = dict[
-    Annotated[str, StringConstraints(pattern=r"^.*$", strict=True)], StrictStr
-]
-
-
-type Values = Annotated[
-    list[Literal["Windows - Optional", "Windows - Mandatory", "Applications"]],
-    Field(min_length=1),
-]
-
-
-type Package = ExcludedUpdate
-
-
-class RebootOptions(WireModel):
-    auto_reboot: Literal["no", "yes"] | None = None
-    message_text: StrictStr | None = None
-    show_message: Literal["yes", "no"] | None = None
-    timeout: StrictInt | StrictFloat | None = None
-
-
-class Params2(WireModel):
-    display_summary: StrictStr | None = None
-    packages: Annotated[
-        list[
-            dict[
-                Annotated[str, StringConstraints(pattern=r"^.*$", strict=True)],
-                StrictStr,
-            ]
-        ]
-        | None,
-        Field(min_length=1),
-    ] = None
-    reboot_options: RebootOptions | None = None
-
-
-class Params8(WireModel):
-    display_summary: StrictStr | None = None
-    reboot_options: RebootOptions | None = None
-
-
-class PreviousRingOptions(WireModel):
-    first_deployed_minutes_ago: StrictInt | StrictFloat | None = None
-    ring_id: StrictStr | None = None
-    success_rate_at_least: StrictInt | StrictFloat | None = None
+class ApiAutomationTarget(WireModel):
+    id: StrictStr
+    type: StrictStr
 
 
 class ApiAvailableRemediation(WireModel):
     package_id: StrictStr
     version: StrictStr | None = None
     version_id: StrictStr
+
+
+type ApiCountString = Annotated[StrictStr, Field(pattern="^[0-9]+$")]
 
 
 class ApiCurrentUser(WireModel):
@@ -123,66 +85,6 @@ class ApiCveOrigin(WireModel):
 class ApiCveOriginExtended(WireModel):
     source: Literal["NVD", "NVD++", "MSRC", "Office", "Apple Updates", "Ubuntu", "Debian"]
     url: StrictStr | None = None
-
-
-class RebootOptions5(WireModel):
-    auto_reboot: Literal["no"] | None = None
-
-
-class RebootOptions6(WireModel):
-    auto_reboot: Literal["yes"] | None = None
-    message_text: StrictStr | None = None
-    show_message: Literal["yes", "no"] | None = None
-    timeout: StrictInt | StrictFloat | None = None
-
-
-class ApiDeployUpdateAll(WireModel):
-    automatic_approve_updates: Literal["yes", "no"] = "no"
-    automatic_install_delay_days: StrictInt | StrictFloat | None = None
-    display_summary: StrictStr
-    excluded_updates: list[ExcludedUpdate] | None = None
-    reboot_options: RebootOptions5 | RebootOptions6
-    require_update_approval: Literal["yes", "no"] = "yes"
-    scope: Literal["All"]
-
-
-class Filters(WireModel):
-    name: Literal["update_sources"]
-    operator: Literal["include", "exclude"]
-    values: Annotated[
-        list[Literal["Windows - Optional", "Windows - Mandatory", "Applications"]],
-        Field(min_length=1),
-    ]
-
-
-class Filters3(WireModel):
-    name: Literal["update_names", "update_vendors"]
-    operator: Literal["include", "exclude"]
-    values: list[StrictStr]
-
-
-class RebootOptions7(RebootOptions5):
-    pass
-
-
-class RebootOptions8(RebootOptions6):
-    pass
-
-
-class RebootOptions9(RebootOptions5):
-    pass
-
-
-class RebootOptions10(RebootOptions6):
-    pass
-
-
-class ApiDeployUpdateSpecified(WireModel):
-    display_summary: StrictStr
-    excluded_updates: list[ExcludedUpdate] | None = None
-    packages: list[Package]
-    reboot_options: RebootOptions9 | RebootOptions10
-    scope: Literal["Specified"]
 
 
 class ApiDeploymentStatus(WireModel):
@@ -218,15 +120,6 @@ class ApiDeploymentStatusesResponse(WireModel):
     type: Literal["ResultPage"] | None = None
 
 
-class MissingUpdates(WireModel):
-    critical: StrictInt | StrictFloat | None = None
-    other: StrictInt | StrictFloat | None = None
-
-
-class Vulnerabilities(MissingUpdates):
-    pass
-
-
 class ApiEndpointCustomAttribute(WireModel):
     model_config = ConfigDict(
         regex_engine="python-re",
@@ -236,13 +129,6 @@ class ApiEndpointCustomAttribute(WireModel):
         Field(pattern="^(?!(name|comment)$)(?![\\\\\" '])(.+){1,50}$(?<![\\\\\" '])"),
     ] = None
     value: StrictStr | None = None
-
-
-class UptimeAlerts(WireModel):
-    offline_alerts_delay: StrictInt | StrictFloat | None = None
-    offline_alerts_enabled: Literal["yes", "no"] | None = None
-    online_alerts_enabled: Literal["yes", "no"] | None = None
-    user_ids_for_notification: list[StrictStr] | None = None
 
 
 class ApiEndpointMissingUpdatesQuery(WireModel):
@@ -342,6 +228,9 @@ class ApiEndpointStepsResponse(WireModel):
     type: Literal["ResultPage"] | None = None
 
 
+type ApiEndpointTimestampZero = Annotated[StrictInt, Field(ge=0, le=0)]
+
+
 class ApiEnterpriseApproval(WireModel):
     status: ApiApprovalStatus | None = None
     type: Literal["Enterprise"] | None = None
@@ -349,6 +238,11 @@ class ApiEnterpriseApproval(WireModel):
 
 class ApiEnterprisePackageScope(WireModel):
     type: Literal["Enterprise"] | None = None
+
+
+type ApiExcludedUpdate = dict[
+    Annotated[str, StringConstraints(pattern=r"^.*$", strict=True)], StrictStr
+]
 
 
 class ApiFileNameCloud(WireModel):
@@ -430,9 +324,10 @@ class ApiGroupsQuery(ApiEndpointSoftwareQuery):
     pass
 
 
-class Endpoint(WireModel):
-    id: StrictStr
-    type: StrictStr
+class ApiInstallLocation(WireModel):
+    install_date: StrictStr | None = None
+    install_location: StrictStr | None = None
+    installed_for: StrictStr | None = None
 
 
 class ApiInstancesQuery(WireModel):
@@ -448,280 +343,19 @@ class ApiInstancesQuery(WireModel):
     status: Literal["Pending", "Stopped", "Running", "Success", "Warning", "Error"] | None = None
 
 
-class RebootOptions11(RebootOptions5):
-    pass
+class ApiIssueCounts(WireModel):
+    critical: StrictInt | StrictFloat | None = None
+    other: StrictInt | StrictFloat | None = None
 
 
-class RebootOptions12(RebootOptions6):
-    pass
-
-
-class Params13(WireModel):
-    display_summary: StrictStr
-    packages: Annotated[
-        list[
-            dict[
-                Annotated[str, StringConstraints(pattern=r"^.*$", strict=True)],
-                StrictStr,
-            ]
-        ],
-        Field(min_length=1),
-    ]
-    reboot_options: RebootOptions11 | RebootOptions12
-
-
-class AdditionalActions1(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params13
-    priority: StrictStr | StrictInt
-    template_id: Literal["deploy_package"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class BinaryId(WireModel):
-    Windows_32: StrictStr | None = None
-    Windows_64: StrictStr | None = None
-    Windows_ARM64: StrictStr | None = None
-
-
-class FileName(WireModel):
-    Windows_32: ApiFileNameUnc | ApiFileNameCloud | None = None
-    Windows_64: ApiFileNameCloud | ApiFileNameUnc | None = None
-    Windows_ARM64: ApiFileNameCloud | ApiFileNameUnc | None = None
-
-
-class RebootOptions13(RebootOptions5):
-    pass
-
-
-class RebootOptions14(RebootOptions6):
-    pass
-
-
-class Params16(WireModel):
-    display_summary: StrictStr
-    packages: Annotated[
-        list[
-            dict[
-                Annotated[str, StringConstraints(pattern=r"^.*$", strict=True)],
-                StrictStr,
-            ]
-        ],
-        Field(min_length=1),
-    ]
-    reboot_options: RebootOptions13 | RebootOptions14
-
-
-class AdditionalActions5(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params16
-    priority: StrictStr | StrictInt
-    template_id: Literal["deploy_package"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class BinaryId1(WireModel):
+class ApiMacBinaryId(WireModel):
     Mac_AppleSilicon: StrictStr | None = None
     Mac_IntelCPU: StrictStr | None = None
 
 
-class FileName1(WireModel):
+class ApiMacFileName(WireModel):
     Mac_AppleSilicon: ApiFileNameCloud | None = None
     Mac_IntelCPU: ApiFileNameCloud | None = None
-
-
-class RebootOptions15(RebootOptions5):
-    pass
-
-
-class RebootOptions16(RebootOptions6):
-    pass
-
-
-class Params19(WireModel):
-    display_summary: StrictStr
-    packages: Annotated[
-        list[
-            dict[
-                Annotated[str, StringConstraints(pattern=r"^.*$", strict=True)],
-                StrictStr,
-            ]
-        ],
-        Field(min_length=1),
-    ]
-    reboot_options: RebootOptions15 | RebootOptions16
-
-
-class AdditionalActions9(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params19
-    priority: StrictStr | StrictInt
-    template_id: Literal["deploy_package"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class BinaryId2(BinaryId):
-    pass
-
-
-class FileName2(FileName):
-    pass
-
-
-class RebootOptions17(RebootOptions5):
-    pass
-
-
-class RebootOptions18(RebootOptions6):
-    pass
-
-
-class Params22(WireModel):
-    display_summary: StrictStr
-    packages: Annotated[
-        list[
-            dict[
-                Annotated[str, StringConstraints(pattern=r"^.*$", strict=True)],
-                StrictStr,
-            ]
-        ],
-        Field(min_length=1),
-    ]
-    reboot_options: RebootOptions17 | RebootOptions18
-
-
-class AdditionalActions13(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params22
-    priority: StrictStr | StrictInt
-    template_id: Literal["deploy_package"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class BinaryId3(BinaryId1):
-    pass
-
-
-class FileName3(FileName1):
-    pass
-
-
-class RebootOptions19(RebootOptions5):
-    pass
-
-
-class RebootOptions20(RebootOptions6):
-    pass
-
-
-class Params25(WireModel):
-    display_summary: StrictStr
-    packages: Annotated[
-        list[
-            dict[
-                Annotated[str, StringConstraints(pattern=r"^.*$", strict=True)],
-                StrictStr,
-            ]
-        ],
-        Field(min_length=1),
-    ]
-    reboot_options: RebootOptions19 | RebootOptions20
-
-
-class AdditionalActions17(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params25
-    priority: StrictStr | StrictInt
-    template_id: Literal["deploy_package"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class BinaryId4(BinaryId):
-    pass
-
-
-class FileName4(FileName):
-    pass
-
-
-class RebootOptions21(RebootOptions5):
-    pass
-
-
-class RebootOptions22(RebootOptions6):
-    pass
-
-
-class Params28(WireModel):
-    display_summary: StrictStr
-    packages: Annotated[
-        list[
-            dict[
-                Annotated[str, StringConstraints(pattern=r"^.*$", strict=True)],
-                StrictStr,
-            ]
-        ],
-        Field(min_length=1),
-    ]
-    reboot_options: RebootOptions21 | RebootOptions22
-
-
-class AdditionalActions21(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params28
-    priority: StrictStr | StrictInt
-    template_id: Literal["deploy_package"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class BinaryId5(BinaryId1):
-    pass
-
-
-class FileName5(FileName1):
-    pass
 
 
 class ApiMissingUpdatesQuery(WireModel):
@@ -751,6 +385,13 @@ class ApiMissingUpdatesQuery(WireModel):
     sortby: StrictStr | None = None
     update_sla_end_day: StrictStr | None = None
     update_sla_start_day: StrictStr | None = None
+
+
+class ApiNoReboot(WireModel):
+    auto_reboot: Literal["no"] | None = None
+
+
+type ApiNonnegativeCount = Annotated[StrictInt, Field(ge=0)]
 
 
 type ApiOSMac = Literal["macOS Sequoia", "macOS Sonoma", "macOS Ventura", "macOS Monterey", "macOS"]
@@ -840,7 +481,28 @@ class ApiOrganizationsResponse(WireModel):
     type: Literal["ResultPage"] | None = None
 
 
+type ApiPackage = ApiExcludedUpdate
+
+
 type ApiPlatform = Literal["Windows", "Mac", "Linux"]
+
+
+class ApiPreviousRingOptions(WireModel):
+    first_deployed_minutes_ago: StrictInt | StrictFloat | None = None
+    ring_id: StrictStr | None = None
+    success_rate_at_least: StrictInt | StrictFloat | None = None
+
+
+class ApiRebootOptions(WireModel):
+    auto_reboot: Literal["no", "yes"] | None = None
+    message_text: StrictStr | None = None
+    show_message: Literal["yes", "no"] | None = None
+    timeout: StrictInt | StrictFloat | None = None
+
+
+class ApiRebootParams(WireModel):
+    display_summary: StrictStr | None = None
+    reboot_options: ApiRebootOptions | None = None
 
 
 type ApiRebootRequired = Literal["Yes", "No"]
@@ -854,23 +516,6 @@ class ApiRemediationActor(WireModel):
 
 class ApiRemediationsQuery(ApiEndpointSoftwareQuery):
     pass
-
-
-class DataSource(WireModel):
-    id: StrictStr | None = None
-    self: StrictStr | None = None
-
-
-class Filter2(WireModel):
-    data_source_id: StrictStr | None = None
-    name: StrictStr | None = None
-    operator: Literal["=", "<", ">", "<=", ">=", "<>"] | None = None
-    value: StrictStr | None = None
-
-
-class FilterSet(WireModel):
-    filter_logic: StrictStr | None = None
-    filters: list[Filter2] | None = None
 
 
 class ApiReportCategory(WireModel):
@@ -912,6 +557,11 @@ class ApiReportDataQuery(WireModel):
     sortby: StrictStr | None = None
 
 
+class ApiReportDataSource(WireModel):
+    id: StrictStr | None = None
+    self: StrictStr | None = None
+
+
 class ApiReportDrilldownQuery(WireModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -948,101 +598,23 @@ class ApiReportErrorsResponse(WireModel):
     type: Literal["ResultPage"] | None = None
 
 
+class ApiReportFilter(WireModel):
+    data_source_id: StrictStr | None = None
+    name: StrictStr | None = None
+    operator: Literal["=", "<", ">", "<=", ">=", "<>"] | None = None
+    value: StrictStr | None = None
+
+
+class ApiReportFilterSet(WireModel):
+    filter_logic: StrictStr | None = None
+    filters: list[ApiReportFilter] | None = None
+
+
 class ApiReportsQuery(WireModel):
     model_config = ConfigDict(
         extra="forbid",
     )
     subtree: Literal["Yes", "No"] | None = None
-
-
-class RebootOptions23(RebootOptions5):
-    pass
-
-
-class RebootOptions24(RebootOptions6):
-    pass
-
-
-class Params31(WireModel):
-    display_summary: StrictStr
-    packages: Annotated[
-        list[
-            dict[
-                Annotated[str, StringConstraints(pattern=r"^.*$", strict=True)],
-                StrictStr,
-            ]
-        ],
-        Field(min_length=1),
-    ]
-    reboot_options: RebootOptions23 | RebootOptions24
-
-
-class AdditionalActions25(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params31
-    priority: StrictStr | StrictInt
-    template_id: Literal["deploy_package"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class BinaryId6(BinaryId):
-    pass
-
-
-class FileName6(FileName):
-    pass
-
-
-class RebootOptions25(RebootOptions5):
-    pass
-
-
-class RebootOptions26(RebootOptions6):
-    pass
-
-
-class Params34(WireModel):
-    display_summary: StrictStr
-    packages: Annotated[
-        list[
-            dict[
-                Annotated[str, StringConstraints(pattern=r"^.*$", strict=True)],
-                StrictStr,
-            ]
-        ],
-        Field(min_length=1),
-    ]
-    reboot_options: RebootOptions25 | RebootOptions26
-
-
-class AdditionalActions29(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params34
-    priority: StrictStr | StrictInt
-    template_id: Literal["deploy_package"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class BinaryId7(BinaryId1):
-    pass
-
-
-class FileName7(FileName1):
-    pass
 
 
 class ApiRepositoryPackageQuery(WireModel):
@@ -1082,10 +654,7 @@ class ApiSearchQuery(WireModel):
 type ApiSecuritySeverity = Literal["Critical", "Important", "Moderate", "Low", "Unspecified"]
 
 
-class FieldInstallLocation(WireModel):
-    install_date: StrictStr | None = None
-    install_location: StrictStr | None = None
-    installed_for: StrictStr | None = None
+type ApiSecuritySeverityList = Annotated[list[ApiSecuritySeverity], Field(min_length=1)]
 
 
 class ApiSoftwareInventoryQuery(ApiReportDrilldownQuery):
@@ -1111,7 +680,16 @@ class ApiTokenResponse(WireModel):
     token_type: Literal["Bearer"] | None = None
 
 
-type ApiUninstallPackageById = ExcludedUpdate
+type ApiUninstallPackageById = ApiExcludedUpdate
+
+
+class ApiUninstallProgramParams(WireModel):
+    display_summary: StrictStr | None = None
+    packages: Annotated[
+        list[ApiUninstallPackageById | ApiAutoUninstallPackage] | None,
+        Field(min_length=1),
+    ] = None
+    reboot_options: ApiRebootOptions | None = None
 
 
 class ApiUpdateEndpoint(WireModel):
@@ -1137,7 +715,31 @@ class ApiUpdateEndpointsResponse(WireModel):
     type: Literal["ResultPage"] | None = None
 
 
+class ApiUpdateSecuritySeveritiesFilter(WireModel):
+    name: Literal["update_security_severities"]
+    operator: Literal["include", "exclude"]
+    values: ApiSecuritySeverityList
+
+
+type ApiUpdateSourceList = Annotated[
+    list[Literal["Windows - Optional", "Windows - Mandatory", "Applications"]],
+    Field(min_length=1),
+]
+
+
+class ApiUpdateSourcesFilter(WireModel):
+    name: Literal["update_sources"]
+    operator: Literal["include", "exclude"]
+    values: ApiUpdateSourceList
+
+
 type ApiUpdateStatus = ApiOnlineStatus
+
+
+class ApiUpdateTextFilter(WireModel):
+    name: Literal["update_names", "update_vendors"]
+    operator: Literal["include", "exclude"]
+    values: list[StrictStr]
 
 
 type ApiUpdateType = Literal[
@@ -1153,6 +755,22 @@ type ApiUpdateType = Literal[
     "Upgrades",
     "Unknown",
 ]
+
+
+type ApiUpdateTypeList = Annotated[list[ApiUpdateType], Field(min_length=1)]
+
+
+class ApiUpdateTypesFilter(WireModel):
+    name: Literal["update_types"]
+    operator: Literal["include", "exclude"]
+    values: ApiUpdateTypeList
+
+
+class ApiUptimeAlerts(WireModel):
+    offline_alerts_delay: StrictInt | StrictFloat | None = None
+    offline_alerts_enabled: Literal["yes", "no"] | None = None
+    online_alerts_enabled: Literal["yes", "no"] | None = None
+    user_ids_for_notification: list[StrictStr] | None = None
 
 
 class ApiVulnerabilitiesQuery(WireModel):
@@ -1280,15 +898,56 @@ class ApiVulnerableVersion(WireModel):
     version: StrictStr
 
 
+class ApiWindowsBinaryId(WireModel):
+    Windows_32: StrictStr | None = None
+    Windows_64: StrictStr | None = None
+    Windows_ARM64: StrictStr | None = None
+
+
+class ApiWindowsFileName(WireModel):
+    Windows_32: ApiFileNameUnc | ApiFileNameCloud | None = None
+    Windows_64: ApiFileNameCloud | ApiFileNameUnc | None = None
+    Windows_ARM64: ApiFileNameCloud | ApiFileNameUnc | None = None
+
+
 type JsonValue = (
     StrictStr | StrictInt | StrictFloat | StrictBool | list[JsonValue] | dict[str, JsonValue] | None
 )
 
 
+class ApiAdditionalDeployPackageParams(WireModel):
+    display_summary: StrictStr
+    packages: Annotated[
+        list[
+            dict[
+                Annotated[str, StringConstraints(pattern=r"^.*$", strict=True)],
+                StrictStr,
+            ]
+        ],
+        Field(min_length=1),
+    ]
+    reboot_options: ApiNoReboot | ApiAutoReboot
+
+
+class ApiAdditionalLegacyCommandAction(WireModel):
+    id: StrictStr | None = None
+    name: StrictStr
+    params: dict[str, JsonValue]
+    priority: StrictStr | StrictInt
+    template_id: Literal["run_command", "run_powershell"]
+    when: Literal[
+        "before_install",
+        "after_install",
+        "before_uninstall",
+        "after_uninstall",
+        "disable_updates",
+    ]
+
+
 class ApiAffectedSoftware(WireModel):
     available_updates: ApiVulnerabilityAvailableUpdates | None = None
     cve_origin: list[ApiCveOrigin] | None = None
-    endpoints_count: EndpointsCount | EndpointsCount1 | None = None
+    endpoints_count: ApiNonnegativeCount | ApiCountString | None = None
     platform: ApiPlatform | None = None
     product_name: StrictStr
     versions: list[ApiVulnerableVersion] | None = None
@@ -1322,13 +981,7 @@ class ApiAuditEventsResponse(WireModel):
     type: Literal["ResultPage"] | None = None
 
 
-type Values1 = Annotated[list[ApiUpdateType], Field(min_length=1)]
-
-
-type Values2 = Annotated[list[ApiSecuritySeverity], Field(min_length=1)]
-
-
-class Filter(WireModel):
+class ApiAutomationFilter(WireModel):
     name: (
         Literal[
             "update_sources",
@@ -1340,168 +993,73 @@ class Filter(WireModel):
         | None
     ) = None
     operator: Literal["include", "exclude"] | None = None
-    values: Values | Values1 | Values2 | list[StrictStr] | None = None
+    values: (
+        ApiUpdateSourceList | ApiUpdateTypeList | ApiSecuritySeverityList | list[StrictStr] | None
+    ) = None
 
 
-class Params(WireModel):
-    automatic_approve_updates: Literal["yes", "no"] = "no"
-    automatic_install_delay_days: StrictInt | StrictFloat | None = None
-    display_summary: StrictStr | None = None
-    excluded_updates: list[ExcludedUpdate] | None = None
-    filters: list[Filter] | None = None
-    packages: list[Package] | None = None
-    reboot_options: RebootOptions | None = None
-    require_update_approval: Literal["yes", "no"] = "yes"
-    scope: Literal["MatchingFilters", "Specified", "All"] | None = None
-
-
-type Params1 = Annotated[list[JsonValue], Field(max_length=0)]
-
-
-class ApiAutomationAction1(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params | Params1
-    template_id: Literal["deploy_update"]
-
-
-class ApiAutomationAction2(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params2 | Params1
-    template_id: Literal["deploy_package"]
-
-
-class Params4(WireModel):
+class ApiDeployPackageParams(WireModel):
     display_summary: StrictStr | None = None
     packages: Annotated[
-        list[ApiUninstallPackageById | ApiAutoUninstallPackage] | None,
+        list[
+            dict[
+                Annotated[str, StringConstraints(pattern=r"^.*$", strict=True)],
+                StrictStr,
+            ]
+        ]
+        | None,
         Field(min_length=1),
     ] = None
-    reboot_options: RebootOptions | None = None
+    reboot_options: ApiRebootOptions | None = None
 
 
-type Params5 = Params1
-
-
-class ApiAutomationAction3(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params4 | Params5
-    template_id: Literal["uninstall_program"]
-
-
-class Params6(WireModel):
-    condition_script_language: Literal["PowerShell", "Command", "Bash"] | None = None
-    condition_script_text: StrictStr | None = None
-    platform: Literal["Windows", "Mac", "Linux"] | None = None
-    reboot_exit_codes: StrictStr | None = None
-    run_script_id: StrictStr | None = None
-    run_script_language: Literal["PowerShell", "Command", "Bash"] | None = None
-    run_script_params: ApiScriptParams | None = None
-    run_script_text: StrictStr | None = None
-
-
-type Params7 = Params1
-
-
-class ApiAutomationAction4(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params6 | Params7
-    template_id: Literal["run_script"]
-
-
-class ApiAutomationAction5(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params8 | Params7
-    template_id: Literal["reboot"]
-
-
-type Values4 = Values1
-
-
-type Values5 = Values2
-
-
-class Filter1(WireModel):
-    name: (
-        Literal[
-            "update_sources",
-            "update_types",
-            "update_security_severities",
-            "update_names",
-            "update_vendors",
-        ]
-        | None
-    ) = None
-    operator: Literal["include", "exclude"] | None = None
-    values: Values | Values4 | Values5 | list[StrictStr] | None = None
-
-
-class Params10(WireModel):
+class ApiDeployUpdateAll(WireModel):
     automatic_approve_updates: Literal["yes", "no"] = "no"
     automatic_install_delay_days: StrictInt | StrictFloat | None = None
-    display_summary: StrictStr | None = None
-    excluded_updates: list[ExcludedUpdate] | None = None
-    filters: list[Filter1] | None = None
-    packages: list[Package] | None = None
-    previous_ring_options: PreviousRingOptions | None = None
-    reboot_options: RebootOptions | None = None
+    display_summary: StrictStr
+    excluded_updates: list[ApiExcludedUpdate] | None = None
+    reboot_options: ApiNoReboot | ApiAutoReboot
     require_update_approval: Literal["yes", "no"] = "yes"
-    scope: Literal["PreviousRing", "MatchingFilters", "Specified", "All"] | None = None
-
-
-type Params11 = Params1
-
-
-class ApiAutomationAction6(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params10 | Params11
-    template_id: Literal["update_ring"]
-
-
-class ApiAutomationAction7(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: dict[str, JsonValue] | Params11
-    template_id: Literal["run_command", "run_powershell"]
-
-
-type ApiAutomationAction = (
-    ApiAutomationAction1
-    | ApiAutomationAction2
-    | ApiAutomationAction3
-    | ApiAutomationAction4
-    | ApiAutomationAction5
-    | ApiAutomationAction6
-    | ApiAutomationAction7
-)
-
-
-class Filters1(WireModel):
-    name: Literal["update_types"]
-    operator: Literal["include", "exclude"]
-    values: Annotated[list[ApiUpdateType], Field(min_length=1)]
-
-
-class Filters2(WireModel):
-    name: Literal["update_security_severities"]
-    operator: Literal["include", "exclude"]
-    values: Annotated[list[ApiSecuritySeverity], Field(min_length=1)]
+    scope: Literal["All"]
 
 
 class ApiDeployUpdateMatchingFilters(WireModel):
     automatic_approve_updates: Literal["yes", "no"] = "no"
     automatic_install_delay_days: StrictInt | StrictFloat | None = None
     display_summary: StrictStr
-    excluded_updates: list[ExcludedUpdate] | None = None
-    filters: list[Filters | Filters1 | Filters2 | Filters3]
-    reboot_options: RebootOptions7 | RebootOptions8
+    excluded_updates: list[ApiExcludedUpdate] | None = None
+    filters: list[
+        ApiUpdateSourcesFilter
+        | ApiUpdateTypesFilter
+        | ApiUpdateSecuritySeveritiesFilter
+        | ApiUpdateTextFilter
+    ]
+    reboot_options: ApiNoReboot | ApiAutoReboot
     require_update_approval: Literal["yes", "no"] = "yes"
     scope: Literal["MatchingFilters"]
+
+
+class ApiDeployUpdateParams(WireModel):
+    automatic_approve_updates: Literal["yes", "no"] = "no"
+    automatic_install_delay_days: StrictInt | StrictFloat | None = None
+    display_summary: StrictStr | None = None
+    excluded_updates: list[ApiExcludedUpdate] | None = None
+    filters: list[ApiAutomationFilter] | None = None
+    packages: list[ApiPackage] | None = None
+    reboot_options: ApiRebootOptions | None = None
+    require_update_approval: Literal["yes", "no"] = "yes"
+    scope: Literal["MatchingFilters", "Specified", "All"] | None = None
+
+
+class ApiDeployUpdateSpecified(WireModel):
+    display_summary: StrictStr
+    excluded_updates: list[ApiExcludedUpdate] | None = None
+    packages: list[ApiPackage]
+    reboot_options: ApiNoReboot | ApiAutoReboot
+    scope: Literal["Specified"]
+
+
+type ApiEmptyParams = Annotated[list[JsonValue], Field(max_length=0)]
 
 
 class ApiEndpoint(WireModel):
@@ -1516,7 +1074,7 @@ class ApiEndpoint(WireModel):
     RAM: StrictStr | None = None
     WiFi: StrictStr | None = None
     address: StrictStr | None = None
-    agent_install_date: StrictStr | None = None
+    agent_install_date: StrictStr | ApiEndpointTimestampZero | None = None
     agent_version: StrictStr | None = None
     architecture: (
         Literal[
@@ -1563,15 +1121,15 @@ class ApiEndpoint(WireModel):
     device_name: StrictStr | None = None
     disk: StrictStr | None = None
     id: StrictStr
-    last_boot_time: StrictStr | None = None
-    last_seen: StrictStr | None = None
+    last_boot_time: StrictStr | ApiEndpointTimestampZero | None = None
+    last_seen: StrictStr | ApiEndpointTimestampZero | None = None
     manufacturer: StrictStr | None = None
-    missing_updates: MissingUpdates | None = None
+    missing_updates: ApiIssueCounts | None = None
     name: StrictStr
-    online_status: ApiOnlineStatus | None = None
+    online_status: ApiOnlineStatus | Literal["UNDEFINED"] | None = None
     organization_id: StrictStr | None = None
     platform: Literal["Windows", "Mac", "Linux"] | None = None
-    reboot_required: ApiRebootRequired | None = None
+    reboot_required: ApiRebootRequired | Literal[""] | None = None
     self: StrictStr | None = None
     serial: StrictStr | None = None
     status: ApiEndpointStatusAttribute | None = None
@@ -1580,7 +1138,7 @@ class ApiEndpoint(WireModel):
     update_status: ApiUpdateStatus | Literal["UNDEFINED"] | None = None
     user: StrictStr | None = None
     video: StrictStr | None = None
-    vulnerabilities: Vulnerabilities | None = None
+    vulnerabilities: ApiIssueCounts | None = None
     vulnerability_status: ApiVulnerabilityStatus | Literal["UNDEFINED"] | None = None
 
 
@@ -1595,7 +1153,7 @@ class ApiEndpointGroup(WireModel):
     name: StrictStr
     self: StrictStr | None = None
     type: StrictStr | None = None
-    uptime_alerts: UptimeAlerts | None = None
+    uptime_alerts: ApiUptimeAlerts | None = None
 
 
 class ApiEndpointsResponse(WireModel):
@@ -1622,7 +1180,7 @@ class ApiGroupMember(WireModel):
     WiFi: StrictStr | None = None
     added_via: Literal["criteria", "manual"] | None = None
     address: StrictStr | None = None
-    agent_install_date: StrictStr | None = None
+    agent_install_date: StrictStr | ApiEndpointTimestampZero | None = None
     agent_version: StrictStr | None = None
     architecture: (
         Literal[
@@ -1669,15 +1227,15 @@ class ApiGroupMember(WireModel):
     device_name: StrictStr | None = None
     disk: StrictStr | None = None
     id: StrictStr
-    last_boot_time: StrictStr | None = None
-    last_seen: StrictStr | None = None
+    last_boot_time: StrictStr | ApiEndpointTimestampZero | None = None
+    last_seen: StrictStr | ApiEndpointTimestampZero | None = None
     manufacturer: StrictStr | None = None
-    missing_updates: MissingUpdates | None = None
+    missing_updates: ApiIssueCounts | None = None
     name: StrictStr
-    online_status: ApiOnlineStatus | None = None
+    online_status: ApiOnlineStatus | Literal["UNDEFINED"] | None = None
     organization_id: StrictStr | None = None
     platform: Literal["Windows", "Mac", "Linux"] | None = None
-    reboot_required: ApiRebootRequired | None = None
+    reboot_required: ApiRebootRequired | Literal[""] | None = None
     self: StrictStr | None = None
     serial: StrictStr | None = None
     status: ApiEndpointStatusAttribute | None = None
@@ -1686,7 +1244,7 @@ class ApiGroupMember(WireModel):
     update_status: ApiUpdateStatus | Literal["UNDEFINED"] | None = None
     user: StrictStr | None = None
     video: StrictStr | None = None
-    vulnerabilities: Vulnerabilities | None = None
+    vulnerabilities: ApiIssueCounts | None = None
     vulnerability_status: ApiVulnerabilityStatus | Literal["UNDEFINED"] | None = None
 
 
@@ -1712,58 +1270,7 @@ class ApiGroupsResponse(WireModel):
     type: Literal["ResultPage"] | None = None
 
 
-class ApiInstance(WireModel):
-    actions: list[ApiAutomationAction] | None = None
-    end_time: StrictStr | None = None
-    endpoint_results: StrictStr | None = None
-    endpoints: list[Endpoint] | None = None
-    id: StrictStr
-    name: StrictStr
-    percent_completed: StrictStr | None = None
-    retry_minutes: StrictStr | None = None
-    schedule: StrictStr | None = None
-    self: StrictStr | None = None
-    start_time: StrictStr | None = None
-    status: Literal["Pending", "Stopped", "Running", "Success", "Warning", "Error"] | None = None
-    type: StrictStr | None = None
-
-
-class ApiInstancesResponse(WireModel):
-    id: StrictStr | None = None
-    items: list[ApiInstance]
-    limit: StrictStr | None = None
-    next_page: StrictStr | None = None
-    prev_page: StrictStr | None = None
-    self: StrictStr | None = None
-    total_items: Annotated[StrictStr | None, Field(pattern="^[0-9]+\\+?$")] = None
-    type: Literal["ResultPage"] | None = None
-
-
-class AdditionalActions(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: ApiDeployUpdateMatchingFilters | ApiDeployUpdateSpecified | ApiDeployUpdateAll
-    priority: StrictStr | StrictInt
-    template_id: Literal["deploy_update"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class Params14(WireModel):
-    condition_script_language: Literal["PowerShell", "Command", "Bash"] | None = None
-    condition_script_text: StrictStr | None = None
-    platform: Literal["Windows", "Mac", "Linux"] | None = None
-    reboot_exit_codes: StrictStr | None = None
-    run_script_id: StrictStr
-    run_script_params: ApiScriptParams
-
-
-class Params15(WireModel):
+class ApiInlineScriptParams(WireModel):
     condition_script_language: Literal["PowerShell", "Command", "Bash"] | None = None
     condition_script_text: StrictStr | None = None
     platform: Literal["Windows", "Mac", "Linux"] | None = None
@@ -1773,647 +1280,30 @@ class Params15(WireModel):
     run_script_text: StrictStr
 
 
-class AdditionalActions2(WireModel):
+class ApiLegacyCommandAction(WireModel):
     id: StrictStr | None = None
     name: StrictStr
-    params: Params14 | Params15
-    priority: StrictStr | StrictInt
-    template_id: Literal["run_script"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class AdditionalActions3(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: dict[str, JsonValue]
-    priority: StrictStr | StrictInt
+    params: dict[str, JsonValue] | ApiEmptyParams
     template_id: Literal["run_command", "run_powershell"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
 
 
-class Versions(WireModel):
-    EULA_accepted: Literal["yes", "no"] | None = None
-    EULA_text: StrictStr | None = None
-    additional_actions: (
-        list[AdditionalActions | AdditionalActions1 | AdditionalActions2 | AdditionalActions3]
-        | None
-    ) = None
-    allow_x86_x64_on_arm: Literal["no", "yes"] | None = None
-    app_name_match: StrictStr | None = None
-    approval_status: ApiApprovalStatus | Literal[""] | None = None
-    apps_matched: list[StrictStr] | None = None
-    binary_id: BinaryId | None = None
-    file_name: FileName | None = None
-    id: StrictStr
-    install_type: Literal["msi", "exe", "msix"] | None = None
-    minimum_agent_version: Annotated[
-        StrictStr | None, Field(alias="minimum_required_agent_version")
-    ] = None
-    notes: StrictStr | None = None
-    os: list[StrictStr] | None = None
+class ApiLibraryScriptParams(WireModel):
+    condition_script_language: Literal["PowerShell", "Command", "Bash"] | None = None
+    condition_script_text: StrictStr | None = None
+    platform: Literal["Windows", "Mac", "Linux"] | None = None
     reboot_exit_codes: StrictStr | None = None
-    release_date: StrictStr | None = None
-    scoped_approvals: ApiScopedApprovals | None = None
-    security_cves: Annotated[StrictStr | None, Field(alias="security_CVE")] = None
-    security_severity: Literal["Critical", "Important", "Moderate", "Low", "Unspecified"] | None = (
-        None
-    )
-    self: StrictStr | None = None
-    silent_install_switches: StrictStr | None = None
-    silent_uninstall_switches: StrictStr | None = None
-    status: Literal["Published", "Draft"] | None = None
-    success_exit_codes: StrictStr | None = None
-    type: StrictStr | None = None
-    uninstall_app_name_match: StrictStr | None = None
-    update_sla_deadline: StrictStr | None = None
-    update_sla_status: (
-        Literal[
-            "Update Available",
-            "Control applied",
-            "Due later",
-            "Due soon",
-            "Overdue",
-            "",
-        ]
-        | None
-    ) = None
-    update_type: (
-        Literal[
-            "Regular Updates",
-            "Critical - Non-Security",
-            "Definition Updates",
-            "Feature Updates",
-            "Security Updates",
-            "Service Packs",
-            "Tools",
-            "Update Rollups",
-            "Drivers",
-            "Upgrades",
-            "Unknown",
-        ]
-        | None
-    ) = None
-    version: StrictStr | None = None
-    version_outdated: StrictStr | None = None
-
-
-class AdditionalActions4(AdditionalActions):
-    pass
-
-
-class Params17(Params14):
-    pass
-
-
-class Params18(Params15):
-    pass
-
-
-class AdditionalActions6(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params17 | Params18
-    priority: StrictStr | StrictInt
-    template_id: Literal["run_script"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class AdditionalActions7(AdditionalActions3):
-    pass
-
-
-class Versions1(WireModel):
-    EULA_accepted: Literal["yes", "no"] | None = None
-    EULA_text: StrictStr | None = None
-    additional_actions: (
-        list[AdditionalActions4 | AdditionalActions5 | AdditionalActions6 | AdditionalActions7]
-        | None
-    ) = None
-    app_name_match: StrictStr | None = None
-    approval_status: ApiApprovalStatus | Literal[""] | None = None
-    apps_matched: list[StrictStr] | None = None
-    binary_id: BinaryId1 | None = None
-    file_name: FileName1 | None = None
-    id: StrictStr
-    minimum_agent_version: Annotated[
-        StrictStr | None, Field(alias="minimum_required_agent_version")
-    ] = None
-    notes: StrictStr | None = None
-    os: list[StrictStr] | None = None
-    release_date: StrictStr | None = None
-    scoped_approvals: ApiScopedApprovals | None = None
-    security_cves: Annotated[StrictStr | None, Field(alias="security_CVE")] = None
-    security_severity: Literal["Critical", "Important", "Moderate", "Low", "Unspecified"] | None = (
-        None
-    )
-    self: StrictStr | None = None
-    silent_install_switches: StrictStr | None = None
-    status: Literal["Published", "Draft"] | None = None
-    success_exit_codes: StrictStr | None = None
-    type: StrictStr | None = None
-    update_sla_deadline: StrictStr | None = None
-    update_sla_status: (
-        Literal[
-            "Update Available",
-            "Control applied",
-            "Due later",
-            "Due soon",
-            "Overdue",
-            "",
-        ]
-        | None
-    ) = None
-    update_type: (
-        Literal[
-            "Regular Updates",
-            "Critical - Non-Security",
-            "Definition Updates",
-            "Feature Updates",
-            "Security Updates",
-            "Service Packs",
-            "Tools",
-            "Update Rollups",
-            "Drivers",
-            "Upgrades",
-            "Unknown",
-        ]
-        | None
-    ) = None
-    version: StrictStr | None = None
-    version_outdated: StrictStr | None = None
-
-
-class ApiMissingUpdate(WireModel):
-    builtin: Literal["yes", "no"] | None = None
-    description: StrictStr | None = None
-    id: StrictStr
-    internal_notes: StrictStr | None = None
-    kb_number: StrictStr | None = None
-    name: StrictStr
-    optional: Literal["Yes", "No", "Unknown"] | None = None
-    organization_ids: list[StrictStr] | None = None
-    reboot_needed: Literal["Possibly", "Unknown", "Never", "Always"] | None = None
-    recommended: Literal["Yes", "No", "Unknown"] | None = None
-    scope: ApiOrganizationPackageScope | ApiEnterprisePackageScope | None = None
-    self: StrictStr | None = None
-    size: StrictStr | None = None
-    status: Literal["Published", "Draft"] | None = None
-    type: Literal["SoftwareRepositoryPackage"] | None = None
-    update_type: Literal["App", "Windows", "Mac", "Linux"] | None = None
-    vendor: StrictStr | None = None
-    versions: Annotated[list[Versions | Versions1], Field(max_length=1, min_length=1)]
-
-
-class AdditionalActions8(AdditionalActions):
-    pass
-
-
-class Params20(Params14):
-    pass
-
-
-class Params21(Params15):
-    pass
-
-
-class AdditionalActions10(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params20 | Params21
-    priority: StrictStr | StrictInt
-    template_id: Literal["run_script"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class AdditionalActions11(AdditionalActions3):
-    pass
-
-
-class Versions2(WireModel):
-    EULA_accepted: Literal["yes", "no"] | None = None
-    EULA_text: StrictStr | None = None
-    additional_actions: (
-        list[AdditionalActions8 | AdditionalActions9 | AdditionalActions10 | AdditionalActions11]
-        | None
-    ) = None
-    allow_x86_x64_on_arm: Literal["no", "yes"] | None = None
-    app_name_match: StrictStr | None = None
-    approval_status: ApiApprovalStatus | Literal[""] | None = None
-    apps_matched: list[StrictStr] | None = None
-    binary_id: BinaryId2 | None = None
-    file_name: FileName2 | None = None
-    id: StrictStr
-    install_type: Literal["msi", "exe", "msix"] | None = None
-    minimum_agent_version: Annotated[
-        StrictStr | None, Field(alias="minimum_required_agent_version")
-    ] = None
-    notes: StrictStr | None = None
-    os: list[StrictStr] | None = None
-    reboot_exit_codes: StrictStr | None = None
-    release_date: StrictStr | None = None
-    scoped_approvals: ApiScopedApprovals | None = None
-    security_cves: Annotated[StrictStr | None, Field(alias="security_CVE")] = None
-    security_severity: Literal["Critical", "Important", "Moderate", "Low", "Unspecified"] | None = (
-        None
-    )
-    self: StrictStr | None = None
-    silent_install_switches: StrictStr | None = None
-    silent_uninstall_switches: StrictStr | None = None
-    status: Literal["Published", "Draft"] | None = None
-    success_exit_codes: StrictStr | None = None
-    type: StrictStr | None = None
-    uninstall_app_name_match: StrictStr | None = None
-    update_sla_deadline: StrictStr | None = None
-    update_sla_status: (
-        Literal[
-            "Update Available",
-            "Control applied",
-            "Due later",
-            "Due soon",
-            "Overdue",
-            "",
-        ]
-        | None
-    ) = None
-    update_type: (
-        Literal[
-            "Regular Updates",
-            "Critical - Non-Security",
-            "Definition Updates",
-            "Feature Updates",
-            "Security Updates",
-            "Service Packs",
-            "Tools",
-            "Update Rollups",
-            "Drivers",
-            "Upgrades",
-            "Unknown",
-        ]
-        | None
-    ) = None
-    version: StrictStr | None = None
-    version_outdated: StrictStr | None = None
-
-
-class AdditionalActions12(AdditionalActions):
-    pass
-
-
-class Params23(Params14):
-    pass
-
-
-class Params24(Params15):
-    pass
-
-
-class AdditionalActions14(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params23 | Params24
-    priority: StrictStr | StrictInt
-    template_id: Literal["run_script"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class AdditionalActions15(AdditionalActions3):
-    pass
-
-
-class Versions3(WireModel):
-    EULA_accepted: Literal["yes", "no"] | None = None
-    EULA_text: StrictStr | None = None
-    additional_actions: (
-        list[AdditionalActions12 | AdditionalActions13 | AdditionalActions14 | AdditionalActions15]
-        | None
-    ) = None
-    app_name_match: StrictStr | None = None
-    approval_status: ApiApprovalStatus | Literal[""] | None = None
-    apps_matched: list[StrictStr] | None = None
-    binary_id: BinaryId3 | None = None
-    file_name: FileName3 | None = None
-    id: StrictStr
-    minimum_agent_version: Annotated[
-        StrictStr | None, Field(alias="minimum_required_agent_version")
-    ] = None
-    notes: StrictStr | None = None
-    os: list[StrictStr] | None = None
-    release_date: StrictStr | None = None
-    scoped_approvals: ApiScopedApprovals | None = None
-    security_cves: Annotated[StrictStr | None, Field(alias="security_CVE")] = None
-    security_severity: Literal["Critical", "Important", "Moderate", "Low", "Unspecified"] | None = (
-        None
-    )
-    self: StrictStr | None = None
-    silent_install_switches: StrictStr | None = None
-    status: Literal["Published", "Draft"] | None = None
-    success_exit_codes: StrictStr | None = None
-    type: StrictStr | None = None
-    update_sla_deadline: StrictStr | None = None
-    update_sla_status: (
-        Literal[
-            "Update Available",
-            "Control applied",
-            "Due later",
-            "Due soon",
-            "Overdue",
-            "",
-        ]
-        | None
-    ) = None
-    update_type: (
-        Literal[
-            "Regular Updates",
-            "Critical - Non-Security",
-            "Definition Updates",
-            "Feature Updates",
-            "Security Updates",
-            "Service Packs",
-            "Tools",
-            "Update Rollups",
-            "Drivers",
-            "Upgrades",
-            "Unknown",
-        ]
-        | None
-    ) = None
-    version: StrictStr | None = None
-    version_outdated: StrictStr | None = None
-
-
-class ApiMissingUpdateMac(WireModel):
-    builtin: Literal["yes", "no"] | None = None
-    description: StrictStr | None = None
-    id: StrictStr
-    internal_notes: StrictStr | None = None
-    kb_number: StrictStr | None = None
-    name: StrictStr
-    optional: Literal["Yes", "No", "Unknown"] | None = None
-    organization_ids: list[StrictStr] | None = None
-    reboot_needed: Literal["Possibly", "Unknown", "Never", "Always"] | None = None
-    recommended: Literal["Yes", "No", "Unknown"] | None = None
-    scope: ApiOrganizationPackageScope | ApiEnterprisePackageScope | None = None
-    self: StrictStr | None = None
-    size: StrictStr | None = None
-    status: Literal["Published", "Draft"] | None = None
-    type: Literal["SoftwareRepositoryPackage"] | None = None
-    update_type: Literal["Mac"] | None = None
-    vendor: StrictStr | None = None
-    versions: Annotated[list[Versions2 | Versions3], Field(max_length=1, min_length=1)]
-
-
-class AdditionalActions16(AdditionalActions):
-    pass
-
-
-class Params26(Params14):
-    pass
-
-
-class Params27(Params15):
-    pass
-
-
-class AdditionalActions18(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params26 | Params27
-    priority: StrictStr | StrictInt
-    template_id: Literal["run_script"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class AdditionalActions19(AdditionalActions3):
-    pass
-
-
-class Versions4(WireModel):
-    EULA_accepted: Literal["yes", "no"] | None = None
-    EULA_text: StrictStr | None = None
-    additional_actions: (
-        list[AdditionalActions16 | AdditionalActions17 | AdditionalActions18 | AdditionalActions19]
-        | None
-    ) = None
-    allow_x86_x64_on_arm: Literal["no", "yes"] | None = None
-    app_name_match: StrictStr | None = None
-    approval_status: ApiApprovalStatus | Literal[""] | None = None
-    apps_matched: list[StrictStr] | None = None
-    binary_id: BinaryId4 | None = None
-    file_name: FileName4 | None = None
-    id: StrictStr
-    install_type: Literal["msi", "exe", "msix"] | None = None
-    minimum_agent_version: Annotated[
-        StrictStr | None, Field(alias="minimum_required_agent_version")
-    ] = None
-    notes: StrictStr | None = None
-    os: list[StrictStr] | None = None
-    reboot_exit_codes: StrictStr | None = None
-    release_date: StrictStr | None = None
-    scoped_approvals: ApiScopedApprovals | None = None
-    security_cves: Annotated[StrictStr | None, Field(alias="security_CVE")] = None
-    security_severity: Literal["Critical", "Important", "Moderate", "Low", "Unspecified"] | None = (
-        None
-    )
-    self: StrictStr | None = None
-    silent_install_switches: StrictStr | None = None
-    silent_uninstall_switches: StrictStr | None = None
-    status: Literal["Published", "Draft"] | None = None
-    success_exit_codes: StrictStr | None = None
-    type: StrictStr | None = None
-    uninstall_app_name_match: StrictStr | None = None
-    update_sla_deadline: StrictStr | None = None
-    update_sla_status: (
-        Literal[
-            "Update Available",
-            "Control applied",
-            "Due later",
-            "Due soon",
-            "Overdue",
-            "",
-        ]
-        | None
-    ) = None
-    update_type: (
-        Literal[
-            "Regular Updates",
-            "Critical - Non-Security",
-            "Definition Updates",
-            "Feature Updates",
-            "Security Updates",
-            "Service Packs",
-            "Tools",
-            "Update Rollups",
-            "Drivers",
-            "Upgrades",
-            "Unknown",
-        ]
-        | None
-    ) = None
-    version: StrictStr | None = None
-    version_outdated: StrictStr | None = None
-
-
-class AdditionalActions20(AdditionalActions):
-    pass
-
-
-class Params29(Params14):
-    pass
-
-
-class Params30(Params15):
-    pass
-
-
-class AdditionalActions22(WireModel):
-    id: StrictStr | None = None
-    name: StrictStr
-    params: Params29 | Params30
-    priority: StrictStr | StrictInt
-    template_id: Literal["run_script"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
-
-
-class AdditionalActions23(AdditionalActions3):
-    pass
-
-
-class Versions5(WireModel):
-    EULA_accepted: Literal["yes", "no"] | None = None
-    EULA_text: StrictStr | None = None
-    additional_actions: (
-        list[AdditionalActions20 | AdditionalActions21 | AdditionalActions22 | AdditionalActions23]
-        | None
-    ) = None
-    app_name_match: StrictStr | None = None
-    approval_status: ApiApprovalStatus | Literal[""] | None = None
-    apps_matched: list[StrictStr] | None = None
-    binary_id: BinaryId5 | None = None
-    file_name: FileName5 | None = None
-    id: StrictStr
-    minimum_agent_version: Annotated[
-        StrictStr | None, Field(alias="minimum_required_agent_version")
-    ] = None
-    notes: StrictStr | None = None
-    os: list[StrictStr] | None = None
-    release_date: StrictStr | None = None
-    scoped_approvals: ApiScopedApprovals | None = None
-    security_cves: Annotated[StrictStr | None, Field(alias="security_CVE")] = None
-    security_severity: Literal["Critical", "Important", "Moderate", "Low", "Unspecified"] | None = (
-        None
-    )
-    self: StrictStr | None = None
-    silent_install_switches: StrictStr | None = None
-    status: Literal["Published", "Draft"] | None = None
-    success_exit_codes: StrictStr | None = None
-    type: StrictStr | None = None
-    update_sla_deadline: StrictStr | None = None
-    update_sla_status: (
-        Literal[
-            "Update Available",
-            "Control applied",
-            "Due later",
-            "Due soon",
-            "Overdue",
-            "",
-        ]
-        | None
-    ) = None
-    update_type: (
-        Literal[
-            "Regular Updates",
-            "Critical - Non-Security",
-            "Definition Updates",
-            "Feature Updates",
-            "Security Updates",
-            "Service Packs",
-            "Tools",
-            "Update Rollups",
-            "Drivers",
-            "Upgrades",
-            "Unknown",
-        ]
-        | None
-    ) = None
-    version: StrictStr | None = None
-    version_outdated: StrictStr | None = None
-
-
-class ApiMissingUpdateWindows(WireModel):
-    builtin: Literal["yes", "no"] | None = None
-    description: StrictStr | None = None
-    id: StrictStr
-    internal_notes: StrictStr | None = None
-    kb_number: StrictStr | None = None
-    name: StrictStr
-    optional: Literal["Yes", "No", "Unknown"] | None = None
-    organization_ids: list[StrictStr] | None = None
-    reboot_needed: Literal["Possibly", "Unknown", "Never", "Always"] | None = None
-    recommended: Literal["Yes", "No", "Unknown"] | None = None
-    scope: ApiOrganizationPackageScope | ApiEnterprisePackageScope | None = None
-    self: StrictStr | None = None
-    size: StrictStr | None = None
-    status: Literal["Published", "Draft"] | None = None
-    type: Literal["SoftwareRepositoryPackage"] | None = None
-    update_type: Literal["Windows"] | None = None
-    vendor: StrictStr | None = None
-    versions: Annotated[list[Versions4 | Versions5], Field(max_length=1, min_length=1)]
-
-
-class ApiMissingUpdatesResponse(WireModel):
-    id: StrictStr | None = None
-    items: list[ApiMissingUpdate | ApiMissingUpdateWindows | ApiMissingUpdateMac]
-    limit: StrictStr | None = None
-    next_page: StrictStr | None = None
-    prev_page: StrictStr | None = None
-    self: StrictStr | None = None
-    total_items: Annotated[StrictStr | None, Field(pattern="^[0-9]+\\+?$")] = None
-    type: Literal["ResultPage"] | None = None
+    run_script_id: StrictStr
+    run_script_params: ApiScriptParams
 
 
 type ApiOS = ApiOSWindows | ApiOSMac | Literal["Windows", "Mac", "Linux"]
+
+
+class ApiRebootAction(WireModel):
+    id: StrictStr | None = None
+    name: StrictStr
+    params: ApiRebootParams | ApiEmptyParams
+    template_id: Literal["reboot"]
 
 
 class ApiRemediation(WireModel):
@@ -2435,10 +1325,10 @@ class ApiReport(WireModel):
     alertable: Literal["yes", "no", "broken"] | None = None
     builtin: Literal["yes", "no"] | None = None
     column_aliases: list[ApiReportColumnsAliases] | None = None
-    data_sources: list[DataSource] | None = None
+    data_sources: list[ApiReportDataSource] | None = None
     description: StrictStr | None = None
     drilldown_columns: list[ApiReportColumns] | None = None
-    filter_set: FilterSet | None = None
+    filter_set: ApiReportFilterSet | None = None
     id: StrictStr
     long_description: StrictStr | None = None
     name: StrictStr
@@ -2505,22 +1395,180 @@ class ApiReportsResponse(WireModel):
     items: list[ApiReportCatalogEntry]
 
 
-class AdditionalActions24(AdditionalActions):
-    pass
+class ApiRunScriptParams(WireModel):
+    condition_script_language: Literal["PowerShell", "Command", "Bash"] | None = None
+    condition_script_text: StrictStr | None = None
+    platform: Literal["Windows", "Mac", "Linux"] | None = None
+    reboot_exit_codes: StrictStr | None = None
+    run_script_id: StrictStr | None = None
+    run_script_language: Literal["PowerShell", "Command", "Bash"] | None = None
+    run_script_params: ApiScriptParams | None = None
+    run_script_text: StrictStr | None = None
 
 
-class Params32(Params14):
-    pass
+class ApiSoftwareEndpointFields(WireModel):
+    endpoint_count: Annotated[StrictStr | None, Field(alias="Endpoints")] = None
+    install_date: Annotated[StrictStr | None, Field(alias="Install Date")] = None
+    install_location: Annotated[StrictStr | None, Field(alias="Install Location")] = None
+    install_type: Annotated[StrictStr | None, Field(alias="Install Type")] = None
+    installed_for: Annotated[StrictStr | None, Field(alias="Installed For")] = None
+    name: Annotated[StrictStr, Field(alias="Name")]
+    platform: Annotated[StrictStr | None, Field(alias="Platform")] = None
+    update_status: Annotated[
+        Literal[
+            "Update Available",
+            "Current",
+            "None",
+            "Calculating...",
+            "Up to Date",
+            "Unmanaged",
+            "Unknown",
+            "Critical Update Available",
+            "Important Update Available",
+            "Moderate Update Available",
+        ]
+        | None,
+        Field(alias="Update Status"),
+    ] = None
+    vendor: Annotated[StrictStr | None, Field(alias="Vendor")] = None
+    version: Annotated[StrictStr | None, Field(alias="Version")] = None
+    field_AutoUninstall: Annotated[
+        Literal["yes", "no", ""] | None, Field(alias="_AutoUninstall")
+    ] = None
+    field_Install_Locations: Annotated[
+        list[ApiInstallLocation] | None, Field(alias="_Install_Locations")
+    ] = None
+    missing_updates: Annotated[list[ApiSoftwareUpdate] | None, Field(alias="_Missing_Updates")] = (
+        None
+    )
+    field_Organizations_Ids: Annotated[
+        list[StrictStr] | None, Field(alias="_Organizations_Ids")
+    ] = None
+    field_Update_Status_sortby: Annotated[
+        StrictStr | None, Field(alias="_Update Status_sortby")
+    ] = None
+    order_by: StrictStr | None = None
 
 
-class Params33(Params15):
-    pass
+class ApiSoftwareSummaryFields(WireModel):
+    endpoint_count: Annotated[StrictStr | None, Field(alias="Endpoints")] = None
+    install_type: Annotated[StrictStr | None, Field(alias="Install Type")] = None
+    name: Annotated[StrictStr, Field(alias="Name")]
+    platform: Annotated[StrictStr | None, Field(alias="Platform")] = None
+    update_status: Annotated[
+        Literal[
+            "Update Available",
+            "Current",
+            "None",
+            "Calculating...",
+            "Up to Date",
+            "Unmanaged",
+            "Unknown",
+            "Critical Update Available",
+            "Important Update Available",
+            "Moderate Update Available",
+        ]
+        | None,
+        Field(alias="Update Status"),
+    ] = None
+    vendor: Annotated[StrictStr | None, Field(alias="Vendor")] = None
+    version: Annotated[StrictStr | None, Field(alias="Version")] = None
+    field_AutoUninstall: Annotated[
+        Literal["yes", "no", ""] | None, Field(alias="_AutoUninstall")
+    ] = None
+    missing_updates: Annotated[list[ApiSoftwareUpdate] | None, Field(alias="_Missing_Updates")] = (
+        None
+    )
+    field_Organizations_Ids: Annotated[
+        list[StrictStr] | None, Field(alias="_Organizations_Ids")
+    ] = None
+    field_Update_Status_sortby: Annotated[
+        StrictStr | None, Field(alias="_Update Status_sortby")
+    ] = None
 
 
-class AdditionalActions26(WireModel):
+class ApiUninstallProgramAction(WireModel):
     id: StrictStr | None = None
     name: StrictStr
-    params: Params32 | Params33
+    params: ApiUninstallProgramParams | ApiEmptyParams
+    template_id: Literal["uninstall_program"]
+
+
+class ApiUpdateRingParams(WireModel):
+    automatic_approve_updates: Literal["yes", "no"] = "no"
+    automatic_install_delay_days: StrictInt | StrictFloat | None = None
+    display_summary: StrictStr | None = None
+    excluded_updates: list[ApiExcludedUpdate] | None = None
+    filters: list[ApiAutomationFilter] | None = None
+    packages: list[ApiPackage] | None = None
+    previous_ring_options: ApiPreviousRingOptions | None = None
+    reboot_options: ApiRebootOptions | None = None
+    require_update_approval: Literal["yes", "no"] = "yes"
+    scope: Literal["PreviousRing", "MatchingFilters", "Specified", "All"] | None = None
+
+
+class ApiVulnerability(WireModel):
+    cisa_kev: Literal["Yes", "No"] | None = None
+    cve_id: StrictStr
+    cvss_score: StrictStr | None = None
+    endpoints_count: StrictInt | ApiCountString | None = None
+    organization_id: StrictStr | None = None
+    organization_ids: list[StrictStr] | None = None
+    published_date: StrictStr | None = None
+    remediation_deadline: StrictStr | None = None
+    remediation_status: (
+        Literal["Overdue", "Due soon", "Due later", "Control applied", "N/A"] | None
+    ) = None
+    software: list[ApiAffectedSoftware] | None = None
+    vector_string: StrictStr | None = None
+
+
+type ApiVulnerabilitySoftware = list[ApiAffectedSoftware]
+
+
+class ApiVulnerableEndpoint(WireModel):
+    operating_system: Annotated[StrictStr | None, Field(alias="OS")] = None
+    endpoint_id: StrictStr
+    endpoint_name: StrictStr
+    organization_id: StrictStr | None = None
+    software: ApiVulnerabilitySoftware | None = None
+    user: StrictStr | None = None
+
+
+class ApiAdditionalDeployPackageAction(WireModel):
+    id: StrictStr | None = None
+    name: StrictStr
+    params: ApiAdditionalDeployPackageParams
+    priority: StrictStr | StrictInt
+    template_id: Literal["deploy_package"]
+    when: Literal[
+        "before_install",
+        "after_install",
+        "before_uninstall",
+        "after_uninstall",
+        "disable_updates",
+    ]
+
+
+class ApiAdditionalDeployUpdateAction(WireModel):
+    id: StrictStr | None = None
+    name: StrictStr
+    params: ApiDeployUpdateMatchingFilters | ApiDeployUpdateSpecified | ApiDeployUpdateAll
+    priority: StrictStr | StrictInt
+    template_id: Literal["deploy_update"]
+    when: Literal[
+        "before_install",
+        "after_install",
+        "before_uninstall",
+        "after_uninstall",
+        "disable_updates",
+    ]
+
+
+class ApiAdditionalRunScriptAction(WireModel):
+    id: StrictStr | None = None
+    name: StrictStr
+    params: ApiLibraryScriptParams | ApiInlineScriptParams
     priority: StrictStr | StrictInt
     template_id: Literal["run_script"]
     when: Literal[
@@ -2532,23 +1580,329 @@ class AdditionalActions26(WireModel):
     ]
 
 
-class AdditionalActions27(AdditionalActions3):
-    pass
+class ApiDeployPackageAction(WireModel):
+    id: StrictStr | None = None
+    name: StrictStr
+    params: ApiDeployPackageParams | ApiEmptyParams
+    template_id: Literal["deploy_package"]
 
 
-class Versions6(WireModel):
+class ApiDeployUpdateAction(WireModel):
+    id: StrictStr | None = None
+    name: StrictStr
+    params: ApiDeployUpdateParams | ApiEmptyParams
+    template_id: Literal["deploy_update"]
+
+
+class ApiEndpointsQuery(WireModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    platform: Annotated[ApiOS | None, Field(alias="OS")] = None
+    fields: Literal["*", "missing_updates", "vulnerabilities"] | None = None
+    filter: StrictStr | None = None
+    from_: Annotated[StrictInt | None, Field(alias="from")] = None
+    limit: Annotated[StrictInt | StrictFloat | None, Field(ge=1.0)] = None
+    online_status: ApiOnlineStatus | None = None
+    reboot_required: ApiRebootRequired | None = None
+    reset_cache: ApiResetCache | None = None
+    sortby: StrictStr | None = None
+    status: ApiEndpointStatusAttribute | None = None
+    update_status: ApiUpdateStatus | None = None
+    vulnerability_status: ApiVulnerabilityStatus | None = None
+
+
+class ApiGroupMembersQuery(WireModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    platform: Annotated[ApiOS | None, Field(alias="OS")] = None
+    fields: Literal["*", "missing_updates", "vulnerabilities"] | None = None
+    filter: StrictStr | None = None
+    from_: Annotated[StrictInt | None, Field(alias="from")] = None
+    limit: Annotated[StrictInt | StrictFloat | None, Field(ge=1.0)] = None
+    online_status: ApiOnlineStatus | None = None
+    reboot_required: ApiRebootRequired | None = None
+    sortby: StrictStr | None = None
+    status: ApiEndpointStatusAttribute | None = None
+    update_status: ApiUpdateStatus | None = None
+    vulnerability_status: ApiVulnerabilityStatus | None = None
+
+
+class ApiMacVersion(WireModel):
     EULA_accepted: Literal["yes", "no"] | None = None
     EULA_text: StrictStr | None = None
     additional_actions: (
-        list[AdditionalActions24 | AdditionalActions25 | AdditionalActions26 | AdditionalActions27]
+        list[
+            ApiAdditionalDeployUpdateAction
+            | ApiAdditionalDeployPackageAction
+            | ApiAdditionalRunScriptAction
+            | ApiAdditionalLegacyCommandAction
+        ]
+        | None
+    ) = None
+    app_name_match: StrictStr | None = None
+    approval_status: ApiApprovalStatus | Literal[""] | None = None
+    binary_id: ApiMacBinaryId | None = None
+    file_name: ApiMacFileName | None = None
+    id: StrictStr
+    minimum_agent_version: Annotated[
+        StrictStr | None, Field(alias="minimum_required_agent_version")
+    ] = None
+    notes: StrictStr | None = None
+    os: list[StrictStr] | None = None
+    release_date: StrictStr | None = None
+    scoped_approvals: ApiScopedApprovals | None = None
+    security_cves: Annotated[StrictStr | None, Field(alias="security_CVE")] = None
+    security_severity: Literal["Critical", "Important", "Moderate", "Low", "Unspecified"] | None = (
+        None
+    )
+    self: StrictStr | None = None
+    silent_install_switches: StrictStr | None = None
+    success_exit_codes: StrictStr | None = None
+    type: StrictStr | None = None
+    update_type: (
+        Literal[
+            "Regular Updates",
+            "Critical - Non-Security",
+            "Definition Updates",
+            "Feature Updates",
+            "Security Updates",
+            "Service Packs",
+            "Tools",
+            "Update Rollups",
+            "Drivers",
+            "Upgrades",
+            "Unknown",
+        ]
+        | None
+    ) = None
+    version: StrictStr | None = None
+
+
+class ApiMissingUpdateMacVersion(WireModel):
+    EULA_accepted: Literal["yes", "no"] | None = None
+    EULA_text: StrictStr | None = None
+    additional_actions: (
+        list[
+            ApiAdditionalDeployUpdateAction
+            | ApiAdditionalDeployPackageAction
+            | ApiAdditionalRunScriptAction
+            | ApiAdditionalLegacyCommandAction
+        ]
+        | None
+    ) = None
+    app_name_match: StrictStr | None = None
+    approval_status: ApiApprovalStatus | Literal[""] | None = None
+    apps_matched: list[StrictStr] | None = None
+    binary_id: ApiMacBinaryId | None = None
+    file_name: ApiMacFileName | None = None
+    id: StrictStr
+    minimum_agent_version: Annotated[
+        StrictStr | None, Field(alias="minimum_required_agent_version")
+    ] = None
+    notes: StrictStr | None = None
+    os: list[StrictStr] | None = None
+    release_date: StrictStr | None = None
+    scoped_approvals: ApiScopedApprovals | None = None
+    security_cves: Annotated[StrictStr | None, Field(alias="security_CVE")] = None
+    security_severity: Literal["Critical", "Important", "Moderate", "Low", "Unspecified"] | None = (
+        None
+    )
+    self: StrictStr | None = None
+    silent_install_switches: StrictStr | None = None
+    status: Literal["Published", "Draft"] | None = None
+    success_exit_codes: StrictStr | None = None
+    type: StrictStr | None = None
+    update_sla_deadline: StrictStr | None = None
+    update_sla_status: (
+        Literal[
+            "Update Available",
+            "Control applied",
+            "Due later",
+            "Due soon",
+            "Overdue",
+            "",
+        ]
+        | None
+    ) = None
+    update_type: (
+        Literal[
+            "Regular Updates",
+            "Critical - Non-Security",
+            "Definition Updates",
+            "Feature Updates",
+            "Security Updates",
+            "Service Packs",
+            "Tools",
+            "Update Rollups",
+            "Drivers",
+            "Upgrades",
+            "Unknown",
+        ]
+        | None
+    ) = None
+    version: StrictStr | None = None
+    version_outdated: StrictStr | None = None
+
+
+class ApiMissingUpdateWindowsVersion(WireModel):
+    EULA_accepted: Literal["yes", "no"] | None = None
+    EULA_text: StrictStr | None = None
+    additional_actions: (
+        list[
+            ApiAdditionalDeployUpdateAction
+            | ApiAdditionalDeployPackageAction
+            | ApiAdditionalRunScriptAction
+            | ApiAdditionalLegacyCommandAction
+        ]
         | None
     ) = None
     allow_x86_x64_on_arm: Literal["no", "yes"] | None = None
     app_name_match: StrictStr | None = None
     approval_status: ApiApprovalStatus | Literal[""] | None = None
     apps_matched: list[StrictStr] | None = None
-    binary_id: BinaryId6 | None = None
-    file_name: FileName6 | None = None
+    binary_id: ApiWindowsBinaryId | None = None
+    file_name: ApiWindowsFileName | None = None
+    id: StrictStr
+    install_type: Literal["msi", "exe", "msix"] | None = None
+    minimum_agent_version: Annotated[
+        StrictStr | None, Field(alias="minimum_required_agent_version")
+    ] = None
+    notes: StrictStr | None = None
+    os: list[StrictStr] | None = None
+    reboot_exit_codes: StrictStr | None = None
+    release_date: StrictStr | None = None
+    scoped_approvals: ApiScopedApprovals | None = None
+    security_cves: Annotated[StrictStr | None, Field(alias="security_CVE")] = None
+    security_severity: Literal["Critical", "Important", "Moderate", "Low", "Unspecified"] | None = (
+        None
+    )
+    self: StrictStr | None = None
+    silent_install_switches: StrictStr | None = None
+    silent_uninstall_switches: StrictStr | None = None
+    status: Literal["Published", "Draft"] | None = None
+    success_exit_codes: StrictStr | None = None
+    type: StrictStr | None = None
+    uninstall_app_name_match: StrictStr | None = None
+    update_sla_deadline: StrictStr | None = None
+    update_sla_status: (
+        Literal[
+            "Update Available",
+            "Control applied",
+            "Due later",
+            "Due soon",
+            "Overdue",
+            "",
+        ]
+        | None
+    ) = None
+    update_type: (
+        Literal[
+            "Regular Updates",
+            "Critical - Non-Security",
+            "Definition Updates",
+            "Feature Updates",
+            "Security Updates",
+            "Service Packs",
+            "Tools",
+            "Update Rollups",
+            "Drivers",
+            "Upgrades",
+            "Unknown",
+        ]
+        | None
+    ) = None
+    version: StrictStr | None = None
+    version_outdated: StrictStr | None = None
+
+
+class ApiReportDataResponse(WireModel):
+    id: StrictStr | None = None
+    items: list[ApiReportDataSummary | ApiReportDataSimple | ApiReportDataDetails]
+    last_requery: StrictStr | None = None
+    limit: StrictStr | None = None
+    next_page: StrictStr | None = None
+    prev_page: StrictStr | None = None
+    self: StrictStr | None = None
+    total_errors: StrictStr | None = None
+    total_items: Annotated[StrictStr | None, Field(pattern="^[0-9]+\\+?$")] = None
+    total_live_responses: StrictStr | None = None
+    total_sent_requests: StrictStr | None = None
+    type: Literal["ResultPage"] | None = None
+
+
+class ApiRepositoryMacVersion(WireModel):
+    EULA_accepted: Literal["yes", "no"] | None = None
+    EULA_text: StrictStr | None = None
+    additional_actions: (
+        list[
+            ApiAdditionalDeployUpdateAction
+            | ApiAdditionalDeployPackageAction
+            | ApiAdditionalRunScriptAction
+            | ApiAdditionalLegacyCommandAction
+        ]
+        | None
+    ) = None
+    app_name_match: StrictStr | None = None
+    approval_status: ApiApprovalStatus | Literal[""] | None = None
+    apps_matched: list[StrictStr] | None = None
+    binary_id: ApiMacBinaryId | None = None
+    file_name: ApiMacFileName | None = None
+    id: StrictStr
+    minimum_agent_version: Annotated[
+        StrictStr | None, Field(alias="minimum_required_agent_version")
+    ] = None
+    notes: StrictStr | None = None
+    os: list[StrictStr] | None = None
+    release_date: StrictStr | None = None
+    scoped_approvals: ApiScopedApprovals | None = None
+    security_cves: Annotated[StrictStr | None, Field(alias="security_CVE")] = None
+    security_severity: Literal["Critical", "Important", "Moderate", "Low", "Unspecified"] | None = (
+        None
+    )
+    self: StrictStr | None = None
+    silent_install_switches: StrictStr | None = None
+    status: Literal["Published", "Draft"] | None = None
+    success_exit_codes: StrictStr | None = None
+    type: StrictStr | None = None
+    update_type: (
+        Literal[
+            "Regular Updates",
+            "Critical - Non-Security",
+            "Definition Updates",
+            "Feature Updates",
+            "Security Updates",
+            "Service Packs",
+            "Tools",
+            "Update Rollups",
+            "Drivers",
+            "Upgrades",
+            "Unknown",
+        ]
+        | None
+    ) = None
+    version: StrictStr | None = None
+
+
+class ApiRepositoryWindowsVersion(WireModel):
+    EULA_accepted: Literal["yes", "no"] | None = None
+    EULA_text: StrictStr | None = None
+    additional_actions: (
+        list[
+            ApiAdditionalDeployUpdateAction
+            | ApiAdditionalDeployPackageAction
+            | ApiAdditionalRunScriptAction
+            | ApiAdditionalLegacyCommandAction
+        ]
+        | None
+    ) = None
+    allow_x86_x64_on_arm: Literal["no", "yes"] | None = None
+    app_name_match: StrictStr | None = None
+    approval_status: ApiApprovalStatus | Literal[""] | None = None
+    apps_matched: list[StrictStr] | None = None
+    binary_id: ApiWindowsBinaryId | None = None
+    file_name: ApiWindowsFileName | None = None
     id: StrictStr
     install_type: Literal["msi", "exe", "msix"] | None = None
     minimum_agent_version: Annotated[
@@ -2589,55 +1943,79 @@ class Versions6(WireModel):
     version: StrictStr | None = None
 
 
-class AdditionalActions28(AdditionalActions):
-    pass
-
-
-class Params35(Params14):
-    pass
-
-
-class Params36(Params15):
-    pass
-
-
-class AdditionalActions30(WireModel):
+class ApiRunScriptAction(WireModel):
     id: StrictStr | None = None
     name: StrictStr
-    params: Params35 | Params36
-    priority: StrictStr | StrictInt
+    params: ApiRunScriptParams | ApiEmptyParams
     template_id: Literal["run_script"]
-    when: Literal[
-        "before_install",
-        "after_install",
-        "before_uninstall",
-        "after_uninstall",
-        "disable_updates",
-    ]
 
 
-class AdditionalActions31(AdditionalActions3):
-    pass
+class ApiSoftwareEndpoint(WireModel):
+    fields: ApiSoftwareEndpointFields
+    id: StrictStr
+    last_refresh: StrictStr | None = None
+    response_type: Literal["live", "cache"] | None = None
+    self: StrictStr | None = None
+    type: StrictStr | None = None
 
 
-class Versions7(WireModel):
+class ApiSoftwareSummary(WireModel):
+    drilldown: StrictStr | None = None
+    drilldown_field: StrictStr | None = None
+    fields: ApiSoftwareSummaryFields
+    id: StrictStr
+    last_refresh: StrictStr | None = None
+    response_type: Literal["live", "cache"] | None = None
+    self: StrictStr | None = None
+    type: StrictStr | None = None
+
+
+class ApiUpdateRingAction(WireModel):
+    id: StrictStr | None = None
+    name: StrictStr
+    params: ApiUpdateRingParams | ApiEmptyParams
+    template_id: Literal["update_ring"]
+
+
+class ApiVulnerabilitiesResponse(WireModel):
+    from_: Annotated[StrictStr | None, Field(alias="from")] = None
+    items: list[ApiVulnerability]
+    limit: StrictStr | None = None
+    total_items: Annotated[StrictStr | None, Field(pattern="^[0-9]+\\+?$")] = None
+
+
+class ApiVulnerabilityEndpointsResponse(WireModel):
+    from_: Annotated[StrictStr | None, Field(alias="from")] = None
+    items: list[ApiVulnerableEndpoint]
+    limit: StrictStr | None = None
+    total_items: Annotated[StrictStr | None, Field(pattern="^[0-9]+\\+?$")] = None
+
+
+class ApiWindowsVersion(WireModel):
     EULA_accepted: Literal["yes", "no"] | None = None
     EULA_text: StrictStr | None = None
     additional_actions: (
-        list[AdditionalActions28 | AdditionalActions29 | AdditionalActions30 | AdditionalActions31]
+        list[
+            ApiAdditionalDeployUpdateAction
+            | ApiAdditionalDeployPackageAction
+            | ApiAdditionalRunScriptAction
+            | ApiAdditionalLegacyCommandAction
+        ]
         | None
     ) = None
+    allow_x86_x64_on_arm: Literal["no", "yes"] | None = None
     app_name_match: StrictStr | None = None
     approval_status: ApiApprovalStatus | Literal[""] | None = None
-    apps_matched: list[StrictStr] | None = None
-    binary_id: BinaryId7 | None = None
-    file_name: FileName7 | None = None
+    binary_id: ApiWindowsBinaryId | None = None
+    file_name: ApiWindowsFileName | None = None
     id: StrictStr
+    install_type: Literal["msi", "exe", "msix"] | None = None
     minimum_agent_version: Annotated[
         StrictStr | None, Field(alias="minimum_required_agent_version")
     ] = None
     notes: StrictStr | None = None
     os: list[StrictStr] | None = None
+    reboot_exit_codes: StrictStr | None = None
     release_date: StrictStr | None = None
     scoped_approvals: ApiScopedApprovals | None = None
     security_cves: Annotated[StrictStr | None, Field(alias="security_CVE")] = None
@@ -2646,9 +2024,10 @@ class Versions7(WireModel):
     )
     self: StrictStr | None = None
     silent_install_switches: StrictStr | None = None
-    status: Literal["Published", "Draft"] | None = None
+    silent_uninstall_switches: StrictStr | None = None
     success_exit_codes: StrictStr | None = None
     type: StrictStr | None = None
+    uninstall_app_name_match: StrictStr | None = None
     update_type: (
         Literal[
             "Regular Updates",
@@ -2668,23 +2047,88 @@ class Versions7(WireModel):
     version: StrictStr | None = None
 
 
-class ApiRepositoryPackage(WireModel):
+type ApiAutomationAction = (
+    ApiDeployUpdateAction
+    | ApiDeployPackageAction
+    | ApiUninstallProgramAction
+    | ApiRunScriptAction
+    | ApiRebootAction
+    | ApiUpdateRingAction
+    | ApiLegacyCommandAction
+)
+
+
+class ApiEndpointSoftwareResponse(WireModel):
+    id: StrictStr | None = None
+    items: list[ApiSoftwareEndpoint]
+    limit: StrictStr | None = None
+    next_page: StrictStr | None = None
+    prev_page: StrictStr | None = None
+    self: StrictStr | None = None
+    total_items: Annotated[StrictStr | None, Field(pattern="^[0-9]+\\+?$")] = None
+    type: Literal["ResultPage"] | None = None
+
+
+class ApiInstance(WireModel):
+    actions: list[ApiAutomationAction] | None = None
+    end_time: StrictStr | None = None
+    endpoint_results: StrictStr | None = None
+    endpoints: list[ApiAutomationTarget] | None = None
+    id: StrictStr
+    name: StrictStr
+    percent_completed: StrictStr | None = None
+    retry_minutes: StrictStr | None = None
+    schedule: StrictStr | None = None
+    self: StrictStr | None = None
+    start_time: StrictStr | None = None
+    status: Literal["Pending", "Stopped", "Running", "Success", "Warning", "Error"] | None = None
+    type: StrictStr | None = None
+
+
+class ApiInstancesResponse(WireModel):
+    id: StrictStr | None = None
+    items: list[ApiInstance]
+    limit: StrictStr | None = None
+    next_page: StrictStr | None = None
+    prev_page: StrictStr | None = None
+    self: StrictStr | None = None
+    total_items: Annotated[StrictStr | None, Field(pattern="^[0-9]+\\+?$")] = None
+    type: Literal["ResultPage"] | None = None
+
+
+type ApiMissingUpdateVersion = ApiMissingUpdateWindowsVersion | ApiMissingUpdateMacVersion
+
+
+class ApiMissingUpdateWindows(WireModel):
     builtin: Literal["yes", "no"] | None = None
     description: StrictStr | None = None
     id: StrictStr
     internal_notes: StrictStr | None = None
+    kb_number: StrictStr | None = None
     name: StrictStr
+    optional: Literal["Yes", "No", "Unknown"] | None = None
+    organization_ids: list[StrictStr] | None = None
+    reboot_needed: Literal["Possibly", "Unknown", "Never", "Always"] | None = None
+    recommended: Literal["Yes", "No", "Unknown"] | None = None
     scope: ApiOrganizationPackageScope | ApiEnterprisePackageScope | None = None
     self: StrictStr | None = None
+    size: StrictStr | None = None
     status: Literal["Published", "Draft"] | None = None
     type: Literal["SoftwareRepositoryPackage"] | None = None
+    update_type: Literal["Windows"] | None = None
     vendor: StrictStr | None = None
-    versions: list[Versions6 | Versions7] | None = None
+    versions: Annotated[list[ApiMissingUpdateVersion], Field(max_length=1, min_length=1)]
+
+
+type ApiRepositoryVersion = ApiRepositoryWindowsVersion | ApiRepositoryMacVersion
+
+
+type ApiRepositoryVersionResponse = ApiWindowsVersion | ApiMacVersion
 
 
 class ApiSchedule(WireModel):
     actions: list[ApiAutomationAction] | None = None
-    endpoints: list[Endpoint] | None = None
+    endpoints: list[ApiAutomationTarget] | None = None
     id: StrictStr
     last_instance: StrictStr | None = None
     last_run: StrictStr | None = None
@@ -2708,207 +2152,6 @@ class ApiSchedulesResponse(WireModel):
     type: Literal["ResultPage"] | None = None
 
 
-type ApiSearchHit = ApiEndpoint | ApiReport | ApiRepositoryPackage
-
-
-class ApiSearchResponse(WireModel):
-    items: list[ApiSearchHit]
-
-
-class Fields(WireModel):
-    endpoint_count: Annotated[StrictStr | None, Field(alias="Endpoints")] = None
-    install_date: Annotated[StrictStr | None, Field(alias="Install Date")] = None
-    install_location: Annotated[StrictStr | None, Field(alias="Install Location")] = None
-    install_type: Annotated[StrictStr | None, Field(alias="Install Type")] = None
-    installed_for: Annotated[StrictStr | None, Field(alias="Installed For")] = None
-    name: Annotated[StrictStr, Field(alias="Name")]
-    platform: Annotated[StrictStr | None, Field(alias="Platform")] = None
-    update_status: Annotated[
-        Literal[
-            "Update Available",
-            "Current",
-            "None",
-            "Calculating...",
-            "Up to Date",
-            "Unmanaged",
-            "Unknown",
-            "Critical Update Available",
-            "Important Update Available",
-            "Moderate Update Available",
-        ]
-        | None,
-        Field(alias="Update Status"),
-    ] = None
-    vendor: Annotated[StrictStr | None, Field(alias="Vendor")] = None
-    version: Annotated[StrictStr | None, Field(alias="Version")] = None
-    field_AutoUninstall: Annotated[
-        Literal["yes", "no", ""] | None, Field(alias="_AutoUninstall")
-    ] = None
-    field_Install_Locations: Annotated[
-        list[FieldInstallLocation] | None, Field(alias="_Install_Locations")
-    ] = None
-    missing_updates: Annotated[list[ApiSoftwareUpdate] | None, Field(alias="_Missing_Updates")] = (
-        None
-    )
-    field_Organizations_Ids: Annotated[
-        list[StrictStr] | None, Field(alias="_Organizations_Ids")
-    ] = None
-    field_Update_Status_sortby: Annotated[
-        StrictStr | None, Field(alias="_Update Status_sortby")
-    ] = None
-    order_by: StrictStr | None = None
-
-
-class ApiSoftwareEndpoint(WireModel):
-    fields: Fields
-    id: StrictStr
-    last_refresh: StrictStr | None = None
-    response_type: Literal["live", "cache"] | None = None
-    self: StrictStr | None = None
-    type: StrictStr | None = None
-
-
-class Fields1(WireModel):
-    endpoint_count: Annotated[StrictStr | None, Field(alias="Endpoints")] = None
-    install_type: Annotated[StrictStr | None, Field(alias="Install Type")] = None
-    name: Annotated[StrictStr, Field(alias="Name")]
-    platform: Annotated[StrictStr | None, Field(alias="Platform")] = None
-    update_status: Annotated[
-        Literal[
-            "Update Available",
-            "Current",
-            "None",
-            "Calculating...",
-            "Up to Date",
-            "Unmanaged",
-            "Unknown",
-            "Critical Update Available",
-            "Important Update Available",
-            "Moderate Update Available",
-        ]
-        | None,
-        Field(alias="Update Status"),
-    ] = None
-    vendor: Annotated[StrictStr | None, Field(alias="Vendor")] = None
-    version: Annotated[StrictStr | None, Field(alias="Version")] = None
-    field_AutoUninstall: Annotated[
-        Literal["yes", "no", ""] | None, Field(alias="_AutoUninstall")
-    ] = None
-    missing_updates: Annotated[list[ApiSoftwareUpdate] | None, Field(alias="_Missing_Updates")] = (
-        None
-    )
-    field_Organizations_Ids: Annotated[
-        list[StrictStr] | None, Field(alias="_Organizations_Ids")
-    ] = None
-    field_Update_Status_sortby: Annotated[
-        StrictStr | None, Field(alias="_Update Status_sortby")
-    ] = None
-
-
-class ApiSoftwareSummary(WireModel):
-    drilldown: StrictStr | None = None
-    drilldown_field: StrictStr | None = None
-    fields: Fields1
-    id: StrictStr
-    last_refresh: StrictStr | None = None
-    response_type: Literal["live", "cache"] | None = None
-    self: StrictStr | None = None
-    type: StrictStr | None = None
-
-
-class ApiVulnerability(WireModel):
-    cisa_kev: Literal["Yes", "No"] | None = None
-    cve_id: StrictStr
-    cvss_score: StrictStr | None = None
-    endpoints_count: StrictInt | EndpointsCount1 | None = None
-    organization_id: StrictStr | None = None
-    organization_ids: list[StrictStr] | None = None
-    published_date: StrictStr | None = None
-    remediation_deadline: StrictStr | None = None
-    remediation_status: (
-        Literal["Overdue", "Due soon", "Due later", "Control applied", "N/A"] | None
-    ) = None
-    software: list[ApiAffectedSoftware] | None = None
-    vector_string: StrictStr | None = None
-
-
-type ApiVulnerabilitySoftware = list[ApiAffectedSoftware]
-
-
-class ApiVulnerableEndpoint(WireModel):
-    operating_system: Annotated[StrictStr | None, Field(alias="OS")] = None
-    endpoint_id: StrictStr
-    endpoint_name: StrictStr
-    organization_id: StrictStr | None = None
-    software: ApiVulnerabilitySoftware | None = None
-    user: StrictStr | None = None
-
-
-class ApiEndpointMissingUpdatesResponse(ApiMissingUpdatesResponse):
-    pass
-
-
-class ApiEndpointSoftwareResponse(WireModel):
-    id: StrictStr | None = None
-    items: list[ApiSoftwareEndpoint]
-    limit: StrictStr | None = None
-    next_page: StrictStr | None = None
-    prev_page: StrictStr | None = None
-    self: StrictStr | None = None
-    total_items: Annotated[StrictStr | None, Field(pattern="^[0-9]+\\+?$")] = None
-    type: Literal["ResultPage"] | None = None
-
-
-class ApiEndpointsQuery(WireModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    platform: Annotated[ApiOS | None, Field(alias="OS")] = None
-    fields: Literal["*", "missing_updates", "vulnerabilities"] | None = None
-    filter: StrictStr | None = None
-    from_: Annotated[StrictInt | None, Field(alias="from")] = None
-    limit: Annotated[StrictInt | StrictFloat | None, Field(ge=1.0)] = None
-    online_status: ApiOnlineStatus | None = None
-    reboot_required: ApiRebootRequired | None = None
-    reset_cache: ApiResetCache | None = None
-    sortby: StrictStr | None = None
-    status: ApiEndpointStatusAttribute | None = None
-    update_status: ApiUpdateStatus | None = None
-    vulnerability_status: ApiVulnerabilityStatus | None = None
-
-
-class ApiGroupMembersQuery(WireModel):
-    model_config = ConfigDict(
-        extra="forbid",
-    )
-    platform: Annotated[ApiOS | None, Field(alias="OS")] = None
-    fields: Literal["*", "missing_updates", "vulnerabilities"] | None = None
-    filter: StrictStr | None = None
-    from_: Annotated[StrictInt | None, Field(alias="from")] = None
-    limit: Annotated[StrictInt | StrictFloat | None, Field(ge=1.0)] = None
-    online_status: ApiOnlineStatus | None = None
-    reboot_required: ApiRebootRequired | None = None
-    sortby: StrictStr | None = None
-    status: ApiEndpointStatusAttribute | None = None
-    update_status: ApiUpdateStatus | None = None
-    vulnerability_status: ApiVulnerabilityStatus | None = None
-
-
-class ApiReportDataResponse(WireModel):
-    id: StrictStr | None = None
-    items: list[ApiReportDataSummary | ApiReportDataSimple | ApiReportDataDetails]
-    last_requery: StrictStr | None = None
-    limit: StrictStr | None = None
-    next_page: StrictStr | None = None
-    prev_page: StrictStr | None = None
-    self: StrictStr | None = None
-    total_errors: StrictStr | None = None
-    total_items: Annotated[StrictStr | None, Field(pattern="^[0-9]+\\+?$")] = None
-    total_live_responses: StrictStr | None = None
-    total_sent_requests: StrictStr | None = None
-    type: Literal["ResultPage"] | None = None
-
-
 class ApiSoftwareInventoryResponse(WireModel):
     id: StrictStr | None = None
     items: list[ApiSoftwareSummary]
@@ -2924,15 +2167,79 @@ class ApiSoftwareInventoryResponse(WireModel):
     type: Literal["ResultPage"] | None = None
 
 
-class ApiVulnerabilitiesResponse(WireModel):
-    from_: Annotated[StrictStr | None, Field(alias="from")] = None
-    items: list[ApiVulnerability]
-    limit: StrictStr | None = None
-    total_items: Annotated[StrictStr | None, Field(pattern="^[0-9]+\\+?$")] = None
+class ApiMissingUpdate(WireModel):
+    builtin: Literal["yes", "no"] | None = None
+    description: StrictStr | None = None
+    id: StrictStr
+    internal_notes: StrictStr | None = None
+    kb_number: StrictStr | None = None
+    name: StrictStr
+    optional: Literal["Yes", "No", "Unknown"] | None = None
+    organization_ids: list[StrictStr] | None = None
+    reboot_needed: Literal["Possibly", "Unknown", "Never", "Always"] | None = None
+    recommended: Literal["Yes", "No", "Unknown"] | None = None
+    scope: ApiOrganizationPackageScope | ApiEnterprisePackageScope | None = None
+    self: StrictStr | None = None
+    size: StrictStr | None = None
+    status: Literal["Published", "Draft"] | None = None
+    type: Literal["SoftwareRepositoryPackage"] | None = None
+    update_type: Literal["App", "Windows", "Mac", "Linux"] | None = None
+    vendor: StrictStr | None = None
+    versions: Annotated[list[ApiMissingUpdateVersion], Field(max_length=1, min_length=1)]
 
 
-class ApiVulnerabilityEndpointsResponse(WireModel):
-    from_: Annotated[StrictStr | None, Field(alias="from")] = None
-    items: list[ApiVulnerableEndpoint]
+class ApiMissingUpdateMac(WireModel):
+    builtin: Literal["yes", "no"] | None = None
+    description: StrictStr | None = None
+    id: StrictStr
+    internal_notes: StrictStr | None = None
+    kb_number: StrictStr | None = None
+    name: StrictStr
+    optional: Literal["Yes", "No", "Unknown"] | None = None
+    organization_ids: list[StrictStr] | None = None
+    reboot_needed: Literal["Possibly", "Unknown", "Never", "Always"] | None = None
+    recommended: Literal["Yes", "No", "Unknown"] | None = None
+    scope: ApiOrganizationPackageScope | ApiEnterprisePackageScope | None = None
+    self: StrictStr | None = None
+    size: StrictStr | None = None
+    status: Literal["Published", "Draft"] | None = None
+    type: Literal["SoftwareRepositoryPackage"] | None = None
+    update_type: Literal["Mac"] | None = None
+    vendor: StrictStr | None = None
+    versions: Annotated[list[ApiMissingUpdateVersion], Field(max_length=1, min_length=1)]
+
+
+class ApiMissingUpdatesResponse(WireModel):
+    id: StrictStr | None = None
+    items: list[ApiMissingUpdate | ApiMissingUpdateWindows | ApiMissingUpdateMac]
     limit: StrictStr | None = None
+    next_page: StrictStr | None = None
+    prev_page: StrictStr | None = None
+    self: StrictStr | None = None
     total_items: Annotated[StrictStr | None, Field(pattern="^[0-9]+\\+?$")] = None
+    type: Literal["ResultPage"] | None = None
+
+
+class ApiRepositoryPackage(WireModel):
+    builtin: Literal["yes", "no"] | None = None
+    description: StrictStr | None = None
+    id: StrictStr
+    internal_notes: StrictStr | None = None
+    name: StrictStr
+    scope: ApiOrganizationPackageScope | ApiEnterprisePackageScope | None = None
+    self: StrictStr | None = None
+    status: Literal["Published", "Draft"] | None = None
+    type: Literal["SoftwareRepositoryPackage"] | None = None
+    vendor: StrictStr | None = None
+    versions: list[ApiRepositoryVersion] | None = None
+
+
+type ApiSearchHit = ApiEndpoint | ApiReport | ApiRepositoryPackage
+
+
+class ApiSearchResponse(WireModel):
+    items: list[ApiSearchHit]
+
+
+class ApiEndpointMissingUpdatesResponse(ApiMissingUpdatesResponse):
+    pass

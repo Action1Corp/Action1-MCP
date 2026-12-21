@@ -85,7 +85,7 @@ def paged_software_reader() -> EndpointFixture:
     reader = EndpointFixture()
 
     async def software(
-        org_id: str, endpoint_id: str, *, offset: int = 0, limit: int = 50
+        org_id: str, endpoint_id: str, *, offset: int = 0, **_options: int
     ) -> Page[InstalledSoftware]:
         await anyio.sleep(0)
         return Page(
@@ -98,6 +98,19 @@ def paged_software_reader() -> EndpointFixture:
 
 
 @pytest.mark.anyio
+async def test_endpoint_distinguishes_omitted_software_from_an_empty_inventory() -> None:
+    selection = {"kind": "id", "endpoint_id": "endpoint-1"}
+    async with Client(create_test_server(settings(), EndpointFixture())) as client:
+        omitted = await client.call_tool("action1_get_endpoint", {"selection": selection})
+        checked = await client.call_tool(
+            "action1_get_endpoint", {"selection": selection, "software": {}}
+        )
+    assert not omitted.is_error and not checked.is_error
+    assert_evidence({"data": {"installed_software": None}}, omitted.structured_content)
+    assert_evidence({"data": {"installed_software": []}}, checked.structured_content)
+
+
+@pytest.mark.anyio
 async def test_nested_software_cursor_preserves_affinity_and_allows_page_size_changes() -> None:
     reader = paged_software_reader()
     async with Client(create_test_server(settings(), reader)) as client:
@@ -105,7 +118,10 @@ async def test_nested_software_cursor_preserves_affinity_and_allows_page_size_ch
             "action1_get_endpoint",
             {"selection": {"kind": "id", "endpoint_id": "e"}, "software": {"limit": 1}},
         )
-        cursor = cast(dict[str, object], first.structured_content)["next_cursor"]
+        assert first.structured_content
+        (warning,) = cast(list[str], first.structured_content["warnings"])
+        assert "next_cursor" in warning and "software.cursor" in warning
+        cursor = first.structured_content["next_cursor"]
         continued = await client.call_tool(
             "action1_get_endpoint",
             {
@@ -273,17 +289,17 @@ def test_result_models_preserve_collection_invariants() -> None:
         FleetOrganizationBrief,
         PatchCandidate,
         PatchReadiness,
+        PatchTargets,
     )
 
     with pytest.raises(ValidationError):
         ToolResult(data=[], next_cursor="next", result_id="r")
     snapshot = FleetBrief(
         window_days=7,
-        severity="Critical",
         organizations=(FleetOrganizationBrief(org_id="org-1", timed_out=True),),
     )
     assert snapshot.partial and snapshot.timed_out
-    assert snapshot.organizations[0].counts_are_lower_bounds
+    assert snapshot.organizations[0].lower_bounds
     readiness = PatchReadiness(
         org_id="org-1",
         group_ids=("group-1",),
@@ -295,7 +311,7 @@ def test_result_models_preserve_collection_invariants() -> None:
                 version_id="version-1",
                 name="Unknown deadline",
                 decision_state="ready",
-                target_match="confirmed",
+                targets=PatchTargets(affected_ids=("e",)),
             ),
         ),
     )

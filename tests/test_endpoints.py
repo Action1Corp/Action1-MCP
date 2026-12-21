@@ -1,14 +1,206 @@
 import httpx2
 import pytest
+from mcp import Client
+from mcp.types import TextContent
+from pydantic import JsonValue
 
+from action1_mcp.action1_api.transport import Action1Transport
 from action1_mcp.exceptions import (
     Action1ObjectAmbiguous,
     Action1ObjectNotFound,
     InvalidAction1Request,
     InvalidUpstreamResponse,
 )
+from action1_mcp.limits import MAX_HTTP_BYTES
+from action1_mcp.mcp_models.endpoints import EndpointSummary, GroupMember
+from action1_mcp.mcp_models.results import ToolResult
+from action1_mcp.server import create_server
 from tests.support.endpoints import make_endpoints_client
-from tests.support.http import mock_api
+from tests.support.http import mock_api, readiness_response, use_api
+from tests.support.public_contracts import settings
+from tests.support.server import create_test_server
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("tool", "filters"),
+    [
+        ("action1_list_endpoints", {"query": "Node"}),
+        ("action1_list_endpoints", {"query": "Node", "group_id": "group-1"}),
+        ("action1_list_group_members", {"group_id": "group-1"}),
+    ],
+)
+async def test_dense_endpoint_pages_resume_at_first_unreturned_row(
+    tool: str, filters: dict[str, JsonValue]
+) -> None:
+    groups: list[JsonValue] = [f"Group{i}" for i in range(210)]
+    rows: list[dict[str, JsonValue]] = [
+        {"id": str(i), "name": f"Node{i}", "AD_security_groups": groups, "added_via": "manual"}
+        for i in range(99)
+    ]
+    rows.append(
+        {
+            "id": "99",
+            "name": "Node99",
+            "added_via": "manual",
+            "agent_install_date": 0,
+            "last_seen": "",
+            "last_boot_time": "",
+            "online_status": "UNDEFINED",
+            "reboot_required": "",
+        }
+    )
+    args = {**filters, "limit": 1}
+    reads = 0
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        nonlocal reads
+        if request.url.path.endswith("/group-1"):
+            return httpx2.Response(200, json={"id": "group-1", "name": "Group"})
+        reads += 1
+        assert request.url.path.endswith("/contents" if "group_id" in filters else "/managed/org-1")
+        params = request.url.params
+        offset, limit = int(params["from"]), int(params["limit"])
+        assert limit == args["limit"]
+        if "query" in filters:
+            assert params["filter"] == "Node"
+        return httpx2.Response(
+            200,
+            json={
+                "items": rows[offset : offset + limit],
+                "source_count": 0,
+                "total_items": "100",
+                "next_page": "/next" if offset + limit < len(rows) else "",
+            },
+        )
+
+    async with (
+        make_endpoints_client(mock_api(respond)) as reader,
+        Client(create_test_server(settings(), reader)) as client,
+    ):
+
+        async def read_page() -> ToolResult[list[EndpointSummary]] | ToolResult[list[GroupMember]]:
+            before = reads
+            result = await client.call_tool(tool, args)
+            assert not result.is_error
+            assert reads == before + 1
+            if tool == "action1_list_group_members":
+                members = ToolResult[list[GroupMember]].model_validate(result.structured_content)
+                assert all(row.added_via == "manual" for row in members.data)
+                return members
+            return ToolResult[list[EndpointSummary]].model_validate(result.structured_content)
+
+        single = await read_page()
+        assert [row.id for row in single.data] == ["0"]
+        args["limit"] = 100
+        ids: list[str] = []
+        while True:
+            page = await read_page()
+            assert page.total_items == 100 and page.data
+            ids.extend(row.id for row in page.data)
+            if page.next_cursor is None:
+                break
+            assert len(ids) < len(rows)
+            args["cursor"] = page.next_cursor
+        assert "cursor" in args
+        assert ids == [str(i) for i in range(100)]
+        last = page.data[-1]
+        assert last.agent_install_date is last.last_seen is last.last_boot_time is None
+        assert last.online_status is last.reboot_required is None
+
+
+@pytest.mark.anyio
+async def test_endpoint_total_includes_rows_deferred_by_the_node_budget() -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        rows = [
+            {"id": str(i), "name": "Node", "AD_security_groups": ["Group"] * 1000}
+            for i in range(20)
+        ]
+        return httpx2.Response(200, json={"items": rows, "total_items": "19"})
+
+    async with make_endpoints_client(mock_api(respond)) as reader:
+        with pytest.raises(InvalidUpstreamResponse):
+            await reader.list_endpoints("org-1")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"AD_security_groups": "Support"},
+        {"extra": [[0] * 1000] * 21},
+        {"last_seen": False},
+        {"agent_install_date": 1},
+        {"last_boot_time": 0.0},
+        {"online_status": "Unavailable"},
+        {"reboot_required": "Unknown"},
+    ],
+)
+async def test_invalid_first_endpoint_cannot_be_skipped(invalid: dict[str, object]) -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        row = {"id": "one", "name": "First", **invalid}
+        return httpx2.Response(200, json={"items": [row, {"id": "two", "name": "Second"}]})
+
+    async with make_endpoints_client(mock_api(respond)) as reader:
+        with pytest.raises(InvalidUpstreamResponse):
+            await reader.list_endpoints("org-1")
+
+
+@pytest.mark.anyio
+async def test_online_filter_continues_past_unconfirmed_status() -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        offset = int(request.url.params["from"])
+        assert request.url.params["online_status"] == "ERROR"
+        row = {"id": str(offset), "name": "Node", "online_status": "ERROR"}
+        if offset == 0:
+            row["last_seen"] = "0"
+        return httpx2.Response(
+            200,
+            json={"items": [row], "total_items": "2", "next_page": "/next" if not offset else ""},
+        )
+
+    async with (
+        make_endpoints_client(mock_api(respond)) as reader,
+        Client(create_test_server(settings(), reader)) as client,
+    ):
+        args = {"online_status": "ERROR", "limit": 1}
+        first = await client.call_tool("action1_list_endpoints", args)
+        page = ToolResult[list[EndpointSummary]].model_validate(first.structured_content)
+        assert not page.data and page.next_cursor and page.total_items is None
+        last = await client.call_tool(
+            "action1_list_endpoints", {**args, "cursor": page.next_cursor}
+        )
+        page = ToolResult[list[EndpointSummary]].model_validate(last.structured_content)
+        assert [row.id for row in page.data] == ["1"]
+        assert page.next_cursor is None and page.total_items is None and page.warnings
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("during_discovery", "limit", "can_reduce"),
+    [(False, 100, True), (False, 1, False), (True, 100, False)],
+)
+async def test_oversized_inventory_recommends_only_reducible_limits(
+    monkeypatch: pytest.MonkeyPatch, during_discovery: bool, limit: int, can_reduce: bool
+) -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if not (during_discovery and request.url.path.endswith("/organizations")):
+            if ready := readiness_response(request):
+                return ready
+        return httpx2.Response(200, content=b"x" * (MAX_HTTP_BYTES + 1))
+
+    configuration = settings()
+    async with httpx2.AsyncClient(transport=mock_api(respond)) as http:
+        use_api(monkeypatch, Action1Transport(configuration, http))
+        async with Client(create_server(configuration)) as client:
+            result = await client.call_tool("action1_list_endpoints", {"limit": limit})
+    assert result.is_error and result.structured_content
+    error = result.structured_content["error"]
+    assert isinstance(error, dict) and error["code"] == "upstream_contract"
+    assert error["terminal"] and ("recovery" in error) == can_reduce
+    if can_reduce:
+        (block,) = result.content
+        assert isinstance(block, TextContent) and error["recovery"] in block.text
 
 
 @pytest.mark.anyio
@@ -265,6 +457,35 @@ async def test_empty_group_contents_require_a_resolved_group_identity(
         else:
             with pytest.raises((Action1ObjectNotFound, InvalidAction1Request)):
                 await read_page()
+
+
+@pytest.mark.anyio
+async def test_one_group_per_page_preserves_the_filtered_population() -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        params = request.url.params
+        assert params["filter"] == "Ring"
+        offset, limit = int(params["from"]), int(params["limit"])
+        groups = [{"id": str(i), "name": f"Ring {i}"} for i in range(2)]
+        rows = [] if limit == 1 else groups[offset : offset + limit]
+        return httpx2.Response(200, json={"items": rows, "total_items": "2", "next_page": ""})
+
+    async with make_endpoints_client(mock_api(respond)) as reader:
+        first = await reader.list_groups("org-1", query="Ring", limit=1)
+        assert [row.id for row in first.items] == ["0"]
+        assert first.next_offset is not None
+        last = await reader.list_groups("org-1", query="Ring", limit=1, offset=first.next_offset)
+    assert [row.id for row in last.items] == ["1"]
+    assert last.next_offset is None and first.total_items == last.total_items == 2
+
+
+@pytest.mark.anyio
+async def test_group_page_cannot_end_before_its_reported_total() -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, json={"items": [], "total_items": "1", "next_page": ""})
+
+    async with make_endpoints_client(mock_api(respond)) as reader:
+        with pytest.raises(InvalidUpstreamResponse):
+            await reader.list_groups("org-1")
 
 
 @pytest.mark.anyio

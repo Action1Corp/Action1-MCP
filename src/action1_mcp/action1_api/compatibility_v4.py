@@ -11,6 +11,7 @@ type Query = Mapping[str, str | int | float | bool | None]
 
 _SCHEDULE = re.compile(r"^/automations/schedules/([^/]+)(?:/([^/]+))?$")
 _INSTANCE = re.compile(r"^/automations/instances/([^/]+)(?:/([^/]+))?$")
+_VERSION = re.compile(r"^/software-repository/[^/]+/[^/]+/versions/[^/]+$")
 _PACKAGE = re.compile(r"^/software-repository/[^/]+/[^/]+$")
 _UPDATES = re.compile(r"^/updates/[^/]+$")
 _ENDPOINT_UPDATES = re.compile(r"^/endpoints/managed/[^/]+/[^/]+/missing-updates$")
@@ -59,6 +60,8 @@ def response_payload(path: str, payload: dict[str, object]) -> dict[str, object]
             return result
 
         return automation(payload) if match[2] is not None else _items(payload, automation)
+    if _VERSION.fullmatch(path):
+        return _version(payload)
     if _PACKAGE.fullmatch(path):
         return _package(payload)
     if _UPDATES.fullmatch(path) or _ENDPOINT_UPDATES.fullmatch(path):

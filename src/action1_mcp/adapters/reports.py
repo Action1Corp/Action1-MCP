@@ -1,6 +1,6 @@
 """Adapt Action1 report catalog, data, and status reads."""
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from typing import Protocol
 
 from action1_mcp.action1_api.generated import operations
@@ -27,19 +27,19 @@ from action1_mcp.mcp_models.reports import (
     ReportErrorEvidence,
     ReportFieldValue,
     ReportFilters,
+    ReportGeneration,
     ReportRow,
     ReportRunEvidence,
     ReportState,
     ReportStatus,
     ReportSummary,
+    ReturnedRows,
 )
 from action1_mcp.pagination import (
     Page,
     Snapshot,
-    UpstreamPage,
     bounded_page,
-    page_has_next,
-    parse_page_total,
+    project_snapshot,
 )
 
 MAX_CATALOG_ITEMS = 5_000
@@ -127,10 +127,10 @@ class ReportAdapter:
             )
         ]
         return bounded_page(
-            filtered[offset : offset + limit],
+            filtered[offset:],
             offset=offset,
             limit=limit,
-            has_next=offset + limit < len(filtered),
+            has_next=False,
         )
 
     async def run_report(
@@ -151,33 +151,31 @@ class ReportAdapter:
             offset=offset,
             limit=limit,
         )
-        bounded = _project_report_page(
-            page,
-            (
-                _to_report_row(item)
-                if filters.live_only is not True or item.response_type == "live"
-                else None
-                for item in page.items
-            ),
-            offset=offset,
-            limit=limit,
-        )
-        rows = bounded.items
-        return Snapshot[ReportRunEvidence](
-            data=ReportRunEvidence(
+        generation = _generation(page)
+
+        def assemble(rows: Page[ReportRow]) -> ReportRunEvidence:
+            return ReportRunEvidence(
                 report_id=report_id,
                 applied_filters=filters,
-                rows=rows,
-                total_rows=None if filters.live_only is True else bounded.total_items,
-                total_errors=_parse_optional_count(page.total_errors),
-                total_sent_requests=_parse_optional_count(page.total_sent_requests),
-                total_live_responses=_parse_optional_count(page.total_live_responses),
+                rows=rows.items,
+                generation=generation,
+                returned=ReturnedRows(
+                    live=sum(row.response_type == "live" for row in rows.items),
+                    cached=sum(row.response_type == "cache" for row in rows.items),
+                    unknown=sum(row.response_type == "unknown" for row in rows.items),
+                ),
                 last_requery=page.last_requery,
-                returned_live_rows=sum(row.response_type == "live" for row in rows),
-                returned_cached_rows=sum(row.response_type == "cache" for row in rows),
-                returned_unknown_rows=sum(row.response_type == "unknown" for row in rows),
-            ),
-            next_offset=bounded.next_offset,
+            )
+
+        return project_snapshot(
+            page,
+            _report_rows(page.items, filters.live_only),
+            assemble,
+            org_id=org_id,
+            offset=offset,
+            limit=limit,
+            filtered=filters.live_only is True,
+            allow_lower_bound=True,
         )
 
     async def get_report_status(
@@ -197,49 +195,42 @@ class ReportAdapter:
             offset=0,
             limit=1,
         )
-        sent = _parse_optional_count(data_page.total_sent_requests)
-        live = _parse_optional_count(data_page.total_live_responses)
-        errors_total = _parse_optional_count(data_page.total_errors)
-        state, unresolved = _derive_report_state(sent=sent, live=live, errors=errors_total)
-        errors: list[ReportErrorEvidence] = []
-        next_offset = None
-        if errors_total is None or errors_total > 0:
-            error_page = await operations.report_errors(
-                self._transport,
-                org_id=org_id,
-                report_id=report_id,
-                query=ApiReportErrorsQuery.model_validate({"from": offset, "limit": limit}),
-            )
-            bounded_errors = _project_report_page(
-                error_page,
-                (_to_report_error(item) for item in error_page.items),
-                offset=offset,
-                limit=limit,
-            )
-            if errors_total is not None and bounded_errors.total_items is not None:
-                if bounded_errors.total_items != errors_total:
-                    state = "unknown"
-            errors = bounded_errors.items
-            next_offset = bounded_errors.next_offset
-        return Snapshot[ReportStatus](
-            data=ReportStatus(
+        generation = _generation(data_page)
+
+        def assemble(errors: Page[ReportErrorEvidence]) -> ReportStatus:
+            state, unresolved = _derive_report_state(generation, errors.total_items)
+            return ReportStatus(
                 report_id=report_id,
                 state=state,
                 last_requery=data_page.last_requery,
-                total_sent_requests=sent,
-                total_live_responses=live,
-                total_errors=errors_total,
-                unresolved_endpoint_count=unresolved,
+                generation=generation,
+                unresolved_endpoints=unresolved,
                 unresolved_state=(
                     "unknown"
                     if unresolved is None
                     else "offline_or_pending"
-                    if unresolved > 0
+                    if unresolved
                     else "none"
                 ),
-                errors=errors,
-            ),
-            next_offset=next_offset,
+                errors=errors.items,
+            )
+
+        if generation.errors == 0:
+            return Snapshot(data=assemble(Page(items=[])), total_items=0)
+        error_page = await operations.report_errors(
+            self._transport,
+            org_id=org_id,
+            report_id=report_id,
+            query=ApiReportErrorsQuery.model_validate({"from": offset, "limit": limit}),
+        )
+        return project_snapshot(
+            error_page,
+            (_to_report_error(item) for item in error_page.items),
+            assemble,
+            org_id=org_id,
+            offset=offset,
+            limit=limit,
+            allow_lower_bound=True,
         )
 
     async def get_report_drilldown(
@@ -275,27 +266,21 @@ class ReportAdapter:
                 }
             ),
         )
-        bounded = _project_report_page(
+        return project_snapshot(
             page,
-            (
-                _to_report_row(item)
-                if live_only is not True or item.response_type == "live"
-                else None
-                for item in page.items
-            ),
-            offset=offset,
-            limit=limit,
-        )
-        return Snapshot[ReportDrilldownEvidence](
-            data=ReportDrilldownEvidence(
+            _report_rows(page.items, live_only),
+            lambda rows: ReportDrilldownEvidence(
                 report_id=normalized_report_id,
                 parent_row_id=normalized_row_id,
                 query=text_filter,
                 live_only=live_only,
-                rows=bounded.items,
-                total_rows=None if live_only is True else bounded.total_items,
+                rows=rows.items,
             ),
-            next_offset=bounded.next_offset,
+            org_id=org_id,
+            offset=offset,
+            limit=limit,
+            filtered=live_only is True,
+            allow_lower_bound=True,
         )
 
     async def _load_catalog(self) -> tuple[ReportSummary, ...]:
@@ -344,9 +329,19 @@ class ReportAdapter:
         return payload
 
 
-def _to_report_row(
-    row: ApiReportDataSimple | ApiReportDataSummary | ApiReportDataDetails,
-) -> ReportRow:
+type ReportSourceRow = ApiReportDataSimple | ApiReportDataSummary | ApiReportDataDetails
+
+
+def _report_rows(
+    items: Iterable[ReportSourceRow], live_only: bool | None
+) -> Iterator[ReportRow | None]:
+    for item in items:
+        yield (
+            _to_report_row(item) if live_only is not True or item.response_type == "live" else None
+        )
+
+
+def _to_report_row(row: ReportSourceRow) -> ReportRow:
     bounded_fields: dict[str, ReportFieldValue] = {}
     fields_partial = len(row.fields) > MAX_REPORT_FIELDS
     for raw_name, raw_value in list(row.fields.items())[:MAX_REPORT_FIELDS]:
@@ -394,16 +389,22 @@ def _to_report_error(error: _ReportErrorRow) -> ReportErrorEvidence:
     )
 
 
+def _generation(page: _ReportDataPage) -> ReportGeneration:
+    return ReportGeneration(
+        sent=_parse_optional_count(page.total_sent_requests),
+        live=_parse_optional_count(page.total_live_responses),
+        errors=_parse_optional_count(page.total_errors),
+    )
+
+
 def _derive_report_state(
-    *,
-    sent: int | None,
-    live: int | None,
-    errors: int | None,
+    generation: ReportGeneration, listed_errors: int | None
 ) -> tuple[ReportState, int | None]:
+    sent, live, errors = generation.sent, generation.live, generation.errors
     if sent is None or live is None or errors is None:
         return "unknown", None
     accounted = live + errors
-    if accounted > sent:
+    if accounted > sent or (listed_errors is not None and listed_errors != errors):
         return "unknown", None
     unresolved = sent - accounted
     if unresolved > 0:
@@ -413,29 +414,6 @@ def _derive_report_state(
     if errors > 0:
         return "partial", 0
     return "complete", 0
-
-
-def _project_report_page[T, U](
-    source: UpstreamPage[T], items: Iterable[U | None], *, offset: int, limit: int
-) -> Page[U]:
-    """Bound report evidence using raw positions and exact or lower-bound populations."""
-    total = parse_page_total(
-        source.total_items,
-        current_offset=offset,
-        returned_item_count=len(source.items),
-        allow_lower_bound=True,
-    )
-    return bounded_page(
-        items,
-        offset=offset,
-        limit=limit,
-        total_items=total,
-        has_next=(
-            page_has_next(source)
-            or (source.total_items is not None and source.total_items.endswith("+"))
-            or (total is not None and offset + len(source.items) < total)
-        ),
-    )
 
 
 def _parse_optional_count(value: str | None) -> int | None:

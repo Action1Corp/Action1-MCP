@@ -5,7 +5,7 @@ from typing import Annotated
 from mcp.server.mcpserver.context import Context
 from pydantic import Field
 
-from action1_mcp.adapters.automations import AutomationReader
+from action1_mcp.adapters.automations import AutomationReader, parse_start_time
 from action1_mcp.limits import DEFAULT_PAGE_LIMIT
 from action1_mcp.mcp_cursors import CursorCodec
 from action1_mcp.mcp_models.automations import (
@@ -27,6 +27,23 @@ from action1_mcp.mcp_tools.validation import ToolServer
 from action1_mcp.scope import ConnectionScope
 
 
+def run_chronology(rows: list[AutomationInstanceSummary]) -> tuple[str, ...]:
+    """Describe only the chronology proved by this page."""
+    if not rows:
+        return ()
+    starts = [(parse_start_time(row.start_time), row.upstream_status) for row in rows]
+    if any(start is None for start, _ in starts):
+        return ("Missing start times prevent identifying the latest run on this page.",)
+    latest = max(start for start, _ in starts if start is not None)
+    statuses = sorted({status or "unknown" for start, status in starts if start == latest})
+    summary = (
+        f"The latest run on this page started at {latest.isoformat()} ({', '.join(statuses)})."
+    )
+    if "Error" not in statuses and any(status == "Error" for _, status in starts):
+        summary += " All runs with Error status on this page started earlier."
+    return (summary,)
+
+
 def register_automation_tools(
     server: ToolServer, automation_reader: AutomationReader, settings: ConnectionScope
 ) -> None:
@@ -39,10 +56,10 @@ def register_automation_tools(
         cursor: PageCursor = None,
         limit: PageLimit = DEFAULT_PAGE_LIMIT,
     ) -> ToolResult[list[AutomationScheduleSummary]]:
-        """Find recurring automation schedules and their schedule IDs.
+        """List configured schedules. For run history use action1_list_automation_instances.
 
-        Pass last_instance_id to action1_get_automation_instance_results; null means no recorded
-        execution. Find other runs with action1_list_automation_instances.
+        Use last_instance_id for outcomes. If null, match the schedule ID to definition_id
+        in run history. A missing reference alone says nothing about prior runs.
         """
         cursors = CursorCodec.for_context(ctx)
         org = resolve_organization_id(org_id, settings.allowed_org_ids)
@@ -66,10 +83,10 @@ def register_automation_tools(
         cursor: PageCursor = None,
         limit: PageLimit = DEFAULT_PAGE_LIMIT,
     ) -> ToolResult[list[AutomationInstanceSummary]]:
-        """Find concrete automation executions and their instance IDs.
+        """List automation runs with instance IDs, statuses and recorded times.
 
-        Use instance IDs for status, endpoint outcomes and steps. Schedule IDs come from
-        action1_list_automation_schedules.
+        Compare start_time to find the latest run. A failure may precede a later success.
+        Use instance IDs for details.
         """
         cursors = CursorCodec.for_context(ctx)
         org = resolve_organization_id(org_id, settings.allowed_org_ids)
@@ -78,6 +95,7 @@ def register_automation_tools(
         )
         return ToolResult.build(
             data=page.items,
+            warnings=run_chronology(page.items),
             org_ids=(org,),
             next_cursor=cursors.encode(page.next_offset),
             total_items=page.total_items,
@@ -115,13 +133,14 @@ def register_automation_tools(
         Counts and rates describe recorded deployments; capped statistics have no continuation.
         """
         org = resolve_organization_id(org_id, settings.allowed_org_ids)
-        evidence = await automation_reader.get_deployment_statuses(org, automation_id)
+        snapshot = await automation_reader.get_deployment_statuses(org, automation_id)
+        evidence = snapshot.data
         return ToolResult.build(
             data=evidence,
             org_ids=(org,),
             partial=evidence.partial,
             warnings=(("automation deployment statuses were capped",) if evidence.partial else ()),
-            total_items=evidence.total_items,
+            total_items=snapshot.total_items,
         )
 
     async def get_automation_instance_results(
@@ -139,7 +158,8 @@ def register_automation_tools(
     ) -> ToolResult[list[AutomationEndpointResult]]:
         """Read bounded endpoint outcomes for one exact execution instance.
 
-        Investigate failed or pending endpoints; the cursor pages their outcomes.
+        The cursor pages endpoint outcomes. A failed endpoint identifies a problem in this
+        execution only. Check run chronology in action1_list_automation_instances.
         """
         org = resolve_organization_id(org_id, settings.allowed_org_ids)
         cursors = CursorCodec.for_context(ctx)
@@ -198,7 +218,7 @@ def register_automation_tools(
         ),
         (
             "action1_list_automation_instances",
-            "Find automation executions",
+            "List automation runs",
             list_automation_instances,
         ),
         (

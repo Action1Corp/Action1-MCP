@@ -15,7 +15,7 @@ from action1_mcp.adapters.references import parse_reference_url
 from action1_mcp.exceptions import InvalidUpstreamResponse
 from action1_mcp.limits import DEFAULT_PAGE_LIMIT, validate_page_limit
 from action1_mcp.mcp_models.audit import AuditEvent, AuditEventName, AuditEventType
-from action1_mcp.pagination import Page, bounded_page, page_has_next
+from action1_mcp.pagination import Page, project_page
 
 MAX_AUDIT_EVENT_FILTERS = 20
 MAX_AUDIT_WINDOW = timedelta(days=31)
@@ -101,8 +101,14 @@ class AuditAdapter:
                     continue
                 yield _to_audit_event(item)
 
-        return bounded_page(
-            visible_rows(), offset=offset, limit=limit, has_next=page_has_next(page)
+        return project_page(
+            page,
+            visible_rows(),
+            offset=offset,
+            limit=limit,
+            filtered=True,
+            allow_lower_bound=True,
+            scope_id=lambda event: event.org_id,
         )
 
 

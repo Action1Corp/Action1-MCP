@@ -4,7 +4,7 @@ from typing import Annotated
 
 from pydantic import Field, StrictBool
 
-from action1_mcp.limits import bounded_prefix
+from action1_mcp.limits import page_budget
 from action1_mcp.mcp_models.inputs import JSON_INTEGER, NonBlank
 from action1_mcp.mcp_models.parameters import OrganizationId
 from action1_mcp.mcp_models.results import ToolResult
@@ -19,6 +19,7 @@ from action1_mcp.mcp_tools.validation import (
     ToolServer,
     typed_request_validator,
 )
+from action1_mcp.pagination import bounded_prefix
 from action1_mcp.scope import ConnectionScope
 from action1_mcp.workflows import (
     MAX_FLEET_WINDOW_DAYS,
@@ -94,9 +95,8 @@ def register_workflow_tools(
     ) -> ToolResult[FleetBrief]:
         """Compute per-organization fleet risk from endpoints, vulnerabilities and automation runs.
 
-        Page/time limits can make counts lower bounds; inspect partial, timed_out and
-        source_failures. Operation sample/population counts are before window filtering; use
-        sampled_operation_count_since_cutoff for dated operations at or after the UTC cutoff.
+        Reads at most one page per source. Vulnerability totals cover exactly one
+        severity (default Critical). A null section means unavailable.
         Saved report rows use action1_get_report_snapshot.
         """
         brief = await workflow_reader.get_fleet_brief(
@@ -105,31 +105,29 @@ def register_workflow_tools(
             severity=severity,
             include_unknown=include_unknown,
         )
-        organizations, capped = bounded_prefix(brief.organizations)
+        organizations, capped = bounded_prefix(
+            brief.organizations, scope_id=lambda item: item.org_id
+        )
         if capped:
             brief = FleetBrief.model_validate(
                 brief.model_dump() | {"organizations": organizations, "partial": True}
             )
         warnings: list[str] = [
-            "source freshness is unknown unless an underlying row provides it",
-            "sampled_operation_count and total_operation_count describe the source before the "
-            "window filter, not operations within window_days. "
-            "sampled_operation_count_since_cutoff "
-            "counts sampled operations with known start times at or after the UTC cutoff. There "
-            "is no upper time bound: future timestamps also count. failed_operation_count and "
-            "pending_operation_count use the same cutoff; zero does not exclude older failures "
-            "or pending operations in the source sample. Unknown timestamps are "
-            "excluded and may qualify. Sample counts are not exhaustive period totals. "
-            "unknown_operation_count can overlap sampled_operation_count_since_cutoff; "
-            "do not add them.",
+            f"Vulnerabilities cover {severity} only. Each non-null total is exact for its scope. "
+            "Sampled counts rows read.",
+            "Run total and sampled cover all dates. Only known starts at or after the UTC "
+            "cutoff count toward since_cutoff, failed and pending, including future starts. "
+            "Unknown runs can overlap. Zero recent failures does not exclude older failures.",
         ]
         if capped:
             warnings.append(
                 "organization byte budget reached; partial snapshot without continuation"
             )
-        if any(item.counts_are_lower_bounds for item in brief.organizations):
-            warnings.append("one or more organization counts are lower bounds")
-        if any(item.unknown_vulnerability_count for item in brief.organizations):
+        if any(item.lower_bounds for item in brief.organizations):
+            warnings.append("Sampled findings are lower bounds. Source totals are unaffected.")
+        if any(
+            item.vulnerabilities and item.vulnerabilities.unknown for item in brief.organizations
+        ):
             warnings.append(
                 "vulnerability remediation or KEV evidence is unknown; risk counts are lower bounds"
             )
@@ -174,10 +172,11 @@ def register_workflow_tools(
             Field(description="Retain candidates with unknown targeting or decision evidence."),
         ] = True,
     ) -> ToolResult[PatchReadiness]:
-        """Prepare bounded patch-readiness evidence for exact groups and a deadline.
+        """Check a group's readiness for updates by a deadline in one bounded call.
 
-        Review target match, approval, offline/server/reboot risks and unknowns. Incomplete
-        candidates need review; an empty list establishes neither readiness nor unreadiness.
+        Pass IDs from action1_list_endpoint_groups. Returns group size, updates scanned,
+        affected devices, approval and offline/server/reboot risks. Review partial evidence.
+        An empty candidate list establishes neither readiness nor unreadiness.
         """
         resolved_org_id = resolve_organization_id(org_id, settings.allowed_org_ids)
         readiness = await workflow_reader.get_patch_readiness(
@@ -187,7 +186,10 @@ def register_workflow_tools(
             severity=severity,
             include_unknown=include_unknown,
         )
-        candidates, capped = bounded_prefix(readiness.candidates)
+        candidates, capped = bounded_prefix(
+            readiness.candidates,
+            max_bytes=page_budget(resolved_org_id, readiness.model_dump(exclude={"candidates"})),
+        )
         if capped:
             readiness = PatchReadiness.model_validate(
                 readiness.model_dump() | {"candidates": candidates, "partial": True}
@@ -201,12 +203,12 @@ def register_workflow_tools(
             warnings.append("workflow duration budget expired")
         if readiness.source_failures:
             warnings.append("one or more workflow sources failed; inspect source_failures")
-        if any(item.security_cves_partial for item in readiness.candidates):
+        if any(item.cves.partial for item in readiness.candidates):
             warnings.append(
                 "CVE lists are bounded snapshots. To retrieve the full organization-source CVEs, "
                 "use action1_list_missing_updates with selection.scope=organization, this org_id "
-                "and the same severity/only_latest filters; follow its next_cursor and merge "
-                "matching package_id/version_id fragments by security_cves_offset. "
+                "and severity, with selection.only_latest=Yes; follow its next_cursor and merge "
+                "matching package_id/version_id fragments by cves.offset. "
                 "Repository impact may contain different CVE evidence."
             )
         return ToolResult.build(

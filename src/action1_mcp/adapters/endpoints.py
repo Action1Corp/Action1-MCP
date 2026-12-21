@@ -3,11 +3,16 @@
 from typing import Protocol
 from urllib.parse import unquote
 
+from action1_mcp.action1_api.contracts import PagePrefix
 from action1_mcp.action1_api.generated import operations
 from action1_mcp.action1_api.generated.models import (
+    ApiEndpoint,
     ApiEndpointSoftwareQuery,
     ApiEndpointsQuery,
+    ApiEndpointsResponse,
+    ApiGroupMember,
     ApiGroupMembersQuery,
+    ApiGroupMembersResponse,
     ApiGroupsQuery,
     ApiSoftwareEndpoint,
     ApiSoftwareInventoryQuery,
@@ -24,15 +29,14 @@ from action1_mcp.limits import (
     DEFAULT_PAGE_LIMIT,
     SOFTWARE_PAGE_DEFAULT,
     SOFTWARE_PAGE_MAX,
+    page_budget,
     validate_page_limit,
 )
 from action1_mcp.mcp_models.endpoints import (
     EndpointGroup,
     EndpointPlatform,
-    EndpointPosture,
     EndpointStatus,
     EndpointSummary,
-    Freshness,
     GroupMember,
     HealthStatusFilter,
     InstalledSoftware,
@@ -47,6 +51,7 @@ from action1_mcp.pagination import (
 )
 
 MAX_NAME_CANDIDATES = 3
+MIN_GROUP_SOURCE_LIMIT = 2
 MAX_SOFTWARE_UPDATE_REFERENCES = 25
 
 
@@ -80,6 +85,7 @@ class EndpointReader(Protocol):
         *,
         offset: int = 0,
         limit: int = SOFTWARE_PAGE_DEFAULT,
+        max_bytes: int | None = None,
     ) -> Page[InstalledSoftware]: ...
 
     async def list_software_inventory(
@@ -133,35 +139,30 @@ class EndpointAdapter:
         name_query: str | None = None,
     ) -> Page[EndpointSummary]:
         """Return one bounded endpoint page from the organization or exact group."""
-        validate_page_limit(limit)
-        values = {
-            "from": offset,
-            "limit": limit,
-            "status": status,
-            "OS": platform,
-            "online_status": online_status,
-            "update_status": update_status,
-            "vulnerability_status": vulnerability_status,
-            "reboot_required": reboot_required,
-            "filter": name_query.strip() if name_query is not None else None,
-        }
-        if group_id is None:
-            page = await operations.endpoints(
-                self._transport, org_id=org_id, query=ApiEndpointsQuery.model_validate(values)
-            )
-        else:
-            await self._require_group(org_id, group_id)
-            page = await operations.group_members(
-                self._transport,
-                org_id=org_id,
-                group_id=group_id,
-                query=ApiGroupMembersQuery.model_validate(values),
-            )
-        return project_page(
-            page,
-            (EndpointSummary.model_validate(item, from_attributes=True) for item in page.items),
+        prefix = await self._inventory_page(
+            org_id,
+            group_id,
             offset=offset,
             limit=limit,
+            status=status,
+            OS=platform,
+            online_status=online_status,
+            update_status=update_status,
+            vulnerability_status=vulnerability_status,
+            reboot_required=reboot_required,
+            filter=name_query.strip() if name_query is not None else None,
+        )
+        rows = (_to_endpoint(item, EndpointSummary) for item in prefix.page.items)
+        return project_page(
+            prefix,
+            (
+                row if online_status is None or row.online_status == online_status else None
+                for row in rows
+            ),
+            offset=offset,
+            limit=limit,
+            filtered=online_status is not None,
+            max_bytes=page_budget(org_id),
         )
 
     async def get_endpoint(self, org_id: str, endpoint_id: str) -> EndpointSummary:
@@ -172,7 +173,7 @@ class EndpointAdapter:
         payload = await operations.endpoint(
             self._transport, org_id=org_id, endpoint_id=normalized_id
         )
-        endpoint = EndpointSummary.model_validate(payload, from_attributes=True)
+        endpoint = _to_endpoint(payload, EndpointSummary)
         if endpoint.id != normalized_id:
             raise InvalidUpstreamResponse("Action1 endpoint ID does not match the request")
         return endpoint
@@ -201,6 +202,7 @@ class EndpointAdapter:
         *,
         offset: int = 0,
         limit: int = SOFTWARE_PAGE_DEFAULT,
+        max_bytes: int | None = None,
     ) -> Page[InstalledSoftware]:
         """Read one bounded installed-software page for an exact endpoint."""
         validate_page_limit(limit, maximum=SOFTWARE_PAGE_MAX)
@@ -213,6 +215,7 @@ class EndpointAdapter:
         return project_page(
             page,
             (_to_installed_software(item) for item in page.items),
+            max_bytes=max_bytes,
             offset=offset,
             limit=limit,
             allow_lower_bound=True,
@@ -258,6 +261,7 @@ class EndpointAdapter:
             limit=limit,
             filtered=live_only is True,
             allow_lower_bound=True,
+            max_bytes=page_budget(org_id),
         )
 
     async def list_groups(
@@ -276,7 +280,7 @@ class EndpointAdapter:
             query=ApiGroupsQuery.model_validate(
                 {
                     "from": offset,
-                    "limit": limit,
+                    "limit": max(limit, MIN_GROUP_SOURCE_LIMIT),
                     **({"filter": query.strip()} if query is not None else {}),
                 }
             ),
@@ -289,6 +293,7 @@ class EndpointAdapter:
             ),
             offset=offset,
             limit=limit,
+            max_bytes=page_budget(org_id),
         )
 
     async def list_group_members(
@@ -300,25 +305,55 @@ class EndpointAdapter:
         limit: int = DEFAULT_PAGE_LIMIT,
     ) -> Page[GroupMember]:
         """Read one bounded endpoint-group member page."""
-        validate_page_limit(limit)
-        await self._require_group(org_id, group_id)
-        page = await operations.group_members(
-            self._transport,
-            org_id=org_id,
-            group_id=group_id,
-            query=ApiGroupMembersQuery.model_validate({"from": offset, "limit": limit}),
-        )
+        prefix = await self._inventory_page(org_id, group_id, offset=offset, limit=limit)
         return project_page(
-            page,
-            (GroupMember.model_validate(item.model_dump(exclude_none=True)) for item in page.items),
+            prefix,
+            (_to_endpoint(item, GroupMember) for item in prefix.page.items),
             offset=offset,
             limit=limit,
+            max_bytes=page_budget(org_id),
         )
 
-    async def _require_group(self, org_id: str, group_id: str) -> None:
+    async def _inventory_page(
+        self,
+        org_id: str,
+        group_id: str | None,
+        *,
+        offset: int,
+        limit: int,
+        **filters: str | None,
+    ) -> PagePrefix[ApiEndpointsResponse | ApiGroupMembersResponse]:
+        validate_page_limit(limit)
+        values = {"from": offset, "limit": limit, **filters}
+        if group_id is None:
+            return await operations.endpoints(
+                self._transport, org_id=org_id, query=ApiEndpointsQuery.model_validate(values)
+            )
         group = await operations.group(self._transport, org_id=org_id, group_id=group_id)
         if group.id != group_id:
             raise InvalidUpstreamResponse("Action1 group ID does not match the request")
+        return await operations.group_members(
+            self._transport,
+            org_id=org_id,
+            group_id=group_id,
+            query=ApiGroupMembersQuery.model_validate(values),
+        )
+
+
+def _to_endpoint[T: EndpointSummary](item: ApiEndpoint | ApiGroupMember, model: type[T]) -> T:
+    values: dict[str, object] = item.model_dump(include=set(model.model_fields), exclude_none=True)
+    for field in ("agent_install_date", "last_seen", "last_boot_time"):
+        if values.get(field) in (0, "0", ""):
+            values.pop(field)
+    if item.online_status == "UNDEFINED" or (
+        item.online_status == "ERROR"
+        and "last_seen" in item.model_fields_set
+        and "last_seen" not in values
+    ):
+        values.pop("online_status")
+    if item.reboot_required == "":
+        values.pop("reboot_required")
+    return model.model_validate(values)
 
 
 def _to_installed_software(item: ApiSoftwareEndpoint) -> InstalledSoftware:
@@ -409,23 +444,3 @@ def _parse_drilldown_identity(
     ):
         raise InvalidUpstreamResponse("Action1 returned an invalid software drill-down reference")
     return report_id, returned_row_id
-
-
-def endpoint_posture(endpoint: EndpointSummary) -> EndpointPosture:
-    """Build explicit posture without treating absent signals as success."""
-    freshness: Freshness = "unknown"
-    if endpoint.online_status == "SUCCESS":
-        freshness = "fresh"
-    elif endpoint.online_status in {"WARNING", "ERROR"}:
-        freshness = "stale"
-    return EndpointPosture(
-        endpoint_id=endpoint.id,
-        endpoint_name=endpoint.name,
-        connection_status=endpoint.status,
-        freshness=freshness,
-        last_seen=endpoint.last_seen,
-        reboot_required=endpoint.reboot_required,
-        agent_version=endpoint.agent_version,
-        update_status=endpoint.update_status,
-        vulnerability_status=endpoint.vulnerability_status,
-    )

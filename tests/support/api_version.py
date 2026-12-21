@@ -1,4 +1,4 @@
-"""Selectable anonymous API discovery responses for HTTP fixtures."""
+"""Selectable enterprise API discovery responses for HTTP fixtures."""
 
 import inspect
 from collections.abc import Awaitable, Callable
@@ -12,20 +12,8 @@ def versioned_api(
     version: str = "3.0",
 ) -> httpx2.MockTransport:
     async def handle(request: httpx2.Request) -> httpx2.Response:
-        if request.method == "GET" and "Authorization" not in request.headers:
-            if request.url.path == "/api/4.0/me" and version == "3.0":
-                return httpx2.Response(404)
-            if request.url.path == f"/api/{version}/me":
-                return httpx2.Response(
-                    401,
-                    json={
-                        "id": "0",
-                        "type": "Error",
-                        "status": 401,
-                        "developer_message": "Unauthorized",
-                        "user_message": "Unauthorized",
-                    },
-                )
+        if request.method == "GET" and request.url.path == "/api/4.0/enterprise":
+            return httpx2.Response(200, json={"etp_enabled": "yes" if version == "4.0" else "no"})
         result = respond(request)
         return await result if inspect.isawaitable(result) else result
 

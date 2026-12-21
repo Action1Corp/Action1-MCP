@@ -70,7 +70,8 @@ async def test_v4_schedule_page_preserves_continuation_and_unknown_times() -> No
         "/automations/schedules/org-1",
         {
             "items": [schedule()],
-            "next_page": "/api/4.0/automations/schedules/org-1?from=1",
+            "from": "0",
+            "limit": "1",
             "total_items": "2",
         },
         version="4.0",
@@ -78,6 +79,7 @@ async def test_v4_schedule_page_preserves_continuation_and_unknown_times() -> No
     ) as client:
         result = await client.call_tool("action1_list_automation_schedules", {"limit": 1})
     assert not result.is_error
+    assert result.structured_content and result.structured_content["next_cursor"]
     assert_evidence(
         {
             "data": [{"id": "schedule-1", "name": "Patch ring", "last_run": "2026-11-01_04-00-00"}],
@@ -152,7 +154,7 @@ async def test_v4_package_version_preserves_exact_evidence_and_cve_continuation(
     assert first.data.minimum_agent_version == "6.0"
     assert first.data.security_severity == "Unspecified"
     assert first.data.scoped_approvals[0].status == "Approved"
-    assert first.data.security_cves_total == 1001
+    assert first.data.cves.total == 1001
     assert rest.next_offset is None
 
 

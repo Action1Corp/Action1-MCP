@@ -36,9 +36,11 @@ from action1_mcp.mcp_models.reports import (
     ReportDrilldownEvidence,
     ReportErrorEvidence,
     ReportFilters,
+    ReportGeneration,
     ReportRunEvidence,
     ReportStatus,
     ReportSummary,
+    ReturnedRows,
 )
 from action1_mcp.mcp_models.updates import (
     MissingUpdate,
@@ -291,7 +293,11 @@ class ReportFixture:
     ) -> Snapshot[ReportRunEvidence]:
         return Snapshot[ReportRunEvidence](
             data=ReportRunEvidence(
-                report_id=report_id, applied_filters=filters, rows=[], total_errors=1
+                report_id=report_id,
+                applied_filters=filters,
+                rows=[],
+                generation=ReportGeneration(errors=1),
+                returned=ReturnedRows(live=0, cached=0, unknown=0),
             ),
             next_offset=1,
         )
@@ -303,6 +309,7 @@ class ReportFixture:
             data=ReportStatus(
                 report_id=report_id,
                 state="partial",
+                generation=ReportGeneration(sent=2, live=1, errors=1),
                 errors=[ReportErrorEvidence(error_id="error-1", category="timeout")],
             )
         )
@@ -324,8 +331,8 @@ class ReportFixture:
                 query=query,
                 live_only=live_only,
                 rows=[],
-                total_rows=1,
             ),
+            total_items=1,
             next_offset=1,
         )
 
@@ -396,17 +403,19 @@ class AutomationFixture:
 
     async def get_deployment_statuses(
         self, org_id: str, automation_id: str, **_unused: object
-    ) -> AutomationDeploymentEvidence:
-        return AutomationDeploymentEvidence(
-            automation_id=automation_id,
-            statuses=(
-                AutomationDeploymentStatus(
-                    update_id="package-1",
-                    name="Browser",
-                    version="10",
-                    success_rate=75,
-                    deployment_count=3,
-                    failure_count=1,
+    ) -> Snapshot[AutomationDeploymentEvidence]:
+        return Snapshot[AutomationDeploymentEvidence](
+            data=AutomationDeploymentEvidence(
+                automation_id=automation_id,
+                statuses=(
+                    AutomationDeploymentStatus(
+                        update_id="package-1",
+                        name="Browser",
+                        version="10",
+                        success_rate=75,
+                        deployment_count=3,
+                        failure_count=1,
+                    ),
                 ),
             ),
             total_items=1,

@@ -1,15 +1,17 @@
 """MCP tools for missing-update and update-impact evidence."""
 
+from contextlib import suppress
 from typing import Annotated
 
 from mcp.server.mcpserver.context import Context
 from pydantic import AfterValidator, Field
 
 from action1_mcp.adapters.updates import (
+    PackageMismatch,
     UpdateReader,
     parse_date_filter,
 )
-from action1_mcp.limits import DEFAULT_PAGE_LIMIT
+from action1_mcp.limits import DEFAULT_PAGE_LIMIT, page_budget
 from action1_mcp.mcp_cursors import CursorCodec
 from action1_mcp.mcp_models.inputs import NonBlank, OptionalNonBlank
 from action1_mcp.mcp_models.parameters import OrganizationId, PageCursor, PageLimit
@@ -21,6 +23,7 @@ from action1_mcp.mcp_models.updates import (
     SecuritySeverity,
     UpdateAffectedEndpoint,
     UpdateImpact,
+    UpdateVersionEvidence,
 )
 from action1_mcp.mcp_tools import READ_ONLY_TOOL_ANNOTATIONS
 from action1_mcp.mcp_tools.scope import resolve_organization_id
@@ -30,7 +33,7 @@ from action1_mcp.scope import ConnectionScope
 
 FRESHNESS_WARNING = "Action1 does not expose source freshness for update inventory"
 CVE_FRAGMENT_WARNING = (
-    "security_cves is a fragment at security_cves_offset of security_cves_total entries "
+    "cves.ids is a fragment at cves.offset of cves.total entries "
     "(null total means unknown). Continue this same tool with next_cursor to retrieve remaining "
     "fragments; merge by package_id/version_id and offset. A null cursor ends this traversal."
 )
@@ -76,10 +79,12 @@ def register_update_tools(
     ) -> ToolResult[list[MissingUpdate]]:
         """List missing-update evidence for an organization or one exact endpoint.
 
-        Find candidates for update impact or patch readiness. SLA and latest-version filters
-        apply only to organization reads. Release dates and freshness may be unknown.
+        To find devices missing an update, pass its package_id and version_id to
+        action1_get_update_impact. CVEs alone cannot identify a missing package version.
+        For group readiness use action1_get_patch_readiness. SLA and latest-version filters
+        apply only to organization reads. Dates may be unknown.
         A row may recur with a later CVE fragment; follow next_cursor on this same tool to finish
-        its CVEs, merging package/version IDs by security_cves_offset. Counts are unique updates.
+        its CVEs, merging package/version IDs by cves.offset. Counts are unique updates.
         """
         cursors = CursorCodec.for_context(ctx)
         resolved_org_id = resolve_organization_id(org_id, settings.allowed_org_ids)
@@ -105,7 +110,7 @@ def register_update_tools(
             fingerprint=position.fingerprint,
         )
         warnings = [FRESHNESS_WARNING]
-        if any(item.security_cves_partial for item in page.items):
+        if any(item.cves.partial for item in page.items):
             warnings.append(CVE_FRAGMENT_WARNING)
             warnings.append("total_items counts unique updates, not repeated CVE fragments")
         if released_since is not None:
@@ -115,11 +120,11 @@ def register_update_tools(
             )
         return ToolResult.build(
             data=page.items,
-            partial=any(item.security_cves_partial for item in page.items),
+            partial=any(item.cves.partial for item in page.items),
             org_ids=(resolved_org_id,),
             warnings=tuple(warnings),
             next_cursor=cursors.encode_position(page.continuation),
-            total_items=None if released_since is not None else page.total_items,
+            total_items=page.total_items,
         )
 
     async def get_update_impact(
@@ -136,21 +141,30 @@ def register_update_tools(
         cursor: PageCursor = None,
         limit: PageLimit = DEFAULT_PAGE_LIMIT,
     ) -> ToolResult[UpdateImpact]:
-        """Get one exact package version and its affected endpoints.
+        """Find devices missing one exact update and read its repository version and CVEs.
 
         Use IDs from missing-update listing. Repository version details may omit listing approval
         and update type. The cursor independently advances repository CVEs and affected endpoints;
-        exhausted sides return no repeated entries. Impact does not verify deployment.
+        exhausted sides return no repeated entries. A repository package mismatch leaves only
+        the requested IDs and independent endpoint evidence. Impact does not verify deployment.
         """
         cursors = CursorCodec.for_context(ctx)
         resolved_org_id = resolve_organization_id(org_id, settings.allowed_org_ids)
         position = cursors.decode_impact(cursor)
-        version = await update_reader.get_update_version(
-            resolved_org_id,
-            package_id,
-            version_id,
-            cve_offset=position.cve_offset,
-            fingerprint=position.fingerprint,
+        version = None
+        if position.cve_offset is not None or position.fingerprint is not None:
+            with suppress(PackageMismatch):
+                version = await update_reader.get_update_version(
+                    resolved_org_id,
+                    package_id,
+                    version_id,
+                    cve_offset=position.cve_offset,
+                    fingerprint=position.fingerprint,
+                )
+        detail = (
+            version.data
+            if version
+            else UpdateVersionEvidence(package_id=package_id, version_id=version_id)
         )
         endpoints = (
             Page[UpdateAffectedEndpoint](items=[], total_items=position.endpoint_total)
@@ -159,13 +173,15 @@ def register_update_tools(
                 resolved_org_id,
                 package_id,
                 version_id,
+                max_bytes=page_budget(resolved_org_id, detail),
                 offset=position.endpoint_offset,
                 limit=limit,
             )
         )
         endpoints_done = position.endpoints_done or endpoints.next_offset is None
         next_position = None
-        if not endpoints_done or version.next_offset is not None:
+        next_cve = version.next_offset if version else None
+        if not endpoints_done or next_cve is not None:
             next_position = ImpactContinuation(
                 endpoint_offset=(
                     endpoints.next_offset
@@ -174,11 +190,16 @@ def register_update_tools(
                 ),
                 endpoints_done=endpoints_done,
                 endpoint_total=endpoints.total_items,
-                cve_offset=version.next_offset,
-                fingerprint=version.fingerprint,
+                cve_offset=next_cve,
+                fingerprint=version.fingerprint if version else None,
             )
         warnings = [FRESHNESS_WARNING]
-        if version.data.security_cves_partial:
+        if version is None:
+            warnings.append(
+                "Repository returned a different package. Version details and CVEs are unknown. "
+                "Affected endpoints use only the exact requested package and version IDs."
+            )
+        elif detail.cves.partial:
             warnings.append(CVE_FRAGMENT_WARNING)
             warnings.append(
                 "Impact continuation advances CVEs and affected endpoints independently; "
@@ -186,11 +207,11 @@ def register_update_tools(
             )
         return ToolResult.build(
             data=UpdateImpact(
-                update=version.data,
+                update=detail,
                 affected_endpoints=endpoints.items,
                 affected_endpoints_offset=position.endpoint_offset,
             ),
-            partial=version.data.security_cves_partial,
+            partial=version is None or detail.cves.partial,
             org_ids=(resolved_org_id,),
             warnings=tuple(warnings),
             next_cursor=cursors.encode_position(next_position),

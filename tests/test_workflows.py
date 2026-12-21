@@ -10,13 +10,18 @@ from mcp import Client
 from action1_mcp.exceptions import AuthenticationFailed, UpstreamUnavailable
 from action1_mcp.mcp_models.automations import AutomationInstanceSummary
 from action1_mcp.mcp_models.endpoints import EndpointSummary, GroupMember
-from action1_mcp.mcp_models.updates import MissingUpdate, ScopedApproval, UpdateAffectedEndpoint
+from action1_mcp.mcp_models.updates import (
+    CvePage,
+    MissingUpdate,
+    ScopedApproval,
+    UpdateAffectedEndpoint,
+)
 from action1_mcp.mcp_models.vulnerabilities import (
     CisaEvidence,
     RemediationStatus,
     VulnerabilitySummary,
 )
-from action1_mcp.mcp_models.workflows import PatchReadiness
+from action1_mcp.mcp_models.workflows import FleetOrganizationBrief, PatchReadiness
 from action1_mcp.pagination import Page
 from action1_mcp.workflows import OperationalWorkflowService
 from tests.support.action1_client import make_settings
@@ -78,6 +83,12 @@ def fleet(workflow: WorkflowFixture) -> WorkflowFixture:
                 ),
                 EndpointSummary(
                     id=f"{org_id}-unknown", name="Unknown endpoint", status=None, online_status=None
+                ),
+                EndpointSummary(
+                    id=f"{org_id}-reboot",
+                    name="New endpoint",
+                    status="Connected",
+                    online_status="SUCCESS",
                 ),
             ],
             next_offset=1 if org_id == "org-2" else None,
@@ -186,8 +197,7 @@ def patch(workflow: WorkflowFixture) -> WorkflowFixture:
                 ),
                 sla_deadline="2026-08-27T12:00:00Z",
                 reboot_needed="Possibly",
-                security_cves=("CVE-2026-2001",),
-                security_cves_partial=True,
+                cves=CvePage(ids=("CVE-2026-2001",), total=2),
             ),
             MissingUpdate(
                 package_id="package-unknown", version_id="version-2", name="Unknown update"
@@ -238,7 +248,6 @@ async def test_fleet_brief_preserves_scope_budgets_and_unknown_evidence(
     )
 
     assert [item.org_id for item in brief.organizations] == ["org-1", "org-2"]
-    assert brief.page_budget_per_organization == 3
     assert fleet.endpoints.list_endpoints.await_args_list == [
         call("org-1", limit=100),
         call("org-2", limit=100),
@@ -254,22 +263,25 @@ async def test_fleet_brief_preserves_scope_budgets_and_unknown_evidence(
     fleet.updates.list_missing_updates.assert_not_awaited()
     fleet.updates.list_affected_endpoints.assert_not_awaited()
     first = brief.organizations[0]
-    assert first.total_endpoint_count == 20
-    assert first.total_vulnerability_count == 7
-    assert first.total_operation_count == 9
-    assert first.sampled_operation_count == 7
-    assert first.sampled_operation_count_since_cutoff == 5
-    assert first.disconnected_endpoint_ids == ("org-1-offline",)
-    assert first.stale_endpoint_ids == ("org-1-offline",)
-    assert first.reboot_endpoint_ids == ("org-1-offline",)
-    assert first.unknown_endpoint_ids == ("org-1-unknown",)
-    assert first.failed_operation_ids == ("org-1-failed",)
-    assert first.pending_operation_ids == ("org-1-pending",)
-    assert first.unknown_operation_ids == ("org-1-unknown", "org-1-unknown-status")
-    assert first.known_exploited_count == first.sla_risk_count == 1
-    assert first.evidence_freshness == "unknown"
+    assert first.endpoints is not None
+    assert first.vulnerabilities is not None and first.vulnerabilities.severity == "Critical"
+    assert first.runs is not None
+    assert first.endpoints.total == 20
+    assert first.vulnerabilities.total == 7 and first.vulnerabilities.sampled == 1
+    assert first.runs.total == 9
+    assert first.runs.sampled == 7
+    assert first.runs.since_cutoff == 5
+    assert first.endpoints.disconnected.ids == ("org-1-offline",)
+    assert first.endpoints.stale.ids == ("org-1-offline",)
+    assert first.endpoints.reboot.ids == ("org-1-offline",)
+    assert first.endpoints.unknown.ids == ("org-1-unknown", "org-1-reboot")
+    assert first.runs.failed.ids == ("org-1-failed",)
+    assert first.runs.pending.ids == ("org-1-pending",)
+    assert first.runs.unknown.ids == ("org-1-unknown", "org-1-unknown-status")
+    assert first.vulnerabilities.known_exploited.count == first.vulnerabilities.sla_risk.count == 1
+    assert brief.freshness == "unknown"
     assert brief.partial
-    assert brief.organizations[1].counts_are_lower_bounds
+    assert brief.organizations[1].lower_bounds
 
 
 @pytest.mark.anyio
@@ -284,12 +296,13 @@ async def test_fleet_brief_can_hide_unknown_ids_without_hiding_counts(
     )
 
     organization = brief.organizations[0]
-    assert organization.unknown_endpoint_count == 1
-    assert organization.unknown_operation_count == 2
-    assert organization.sampled_operation_count_since_cutoff == 5
-    assert organization.unknown_endpoint_ids == ()
-    assert organization.unknown_operation_ids == ()
-    assert organization.counts_are_lower_bounds
+    assert organization.endpoints is not None and organization.runs is not None
+    assert organization.endpoints.unknown.count == 2
+    assert organization.runs.unknown.count == 2
+    assert organization.runs.since_cutoff == 5
+    assert organization.endpoints.unknown.ids == ()
+    assert organization.runs.unknown.ids == ()
+    assert organization.lower_bounds
 
 
 @pytest.mark.anyio
@@ -310,12 +323,12 @@ async def test_fleet_brief_preserves_prior_evidence_when_later_sources_fail(
     )
 
     organization = brief.organizations[0]
-    assert organization.sampled_endpoint_count == 2
-    assert organization.disconnected_endpoint_ids == ("org-1-offline",)
-    assert organization.sampled_vulnerability_count == 0
-    assert organization.sampled_operation_count == 0
-    assert organization.sampled_operation_count_since_cutoff is None
-    assert brief.partial and organization.counts_are_lower_bounds
+    assert organization.endpoints is not None
+    assert organization.endpoints.sampled == 3
+    assert organization.endpoints.disconnected.ids == ("org-1-offline",)
+    assert organization.vulnerabilities is None
+    assert organization.runs is None
+    assert brief.partial and organization.lower_bounds
     assert [failure.source for failure in organization.source_failures] == [
         "vulnerabilities",
         "automations",
@@ -364,15 +377,16 @@ async def test_fleet_late_timeout_preserves_completed_endpoint_evidence(
 
     organization = brief.organizations[0]
     assert brief.partial and brief.timed_out and organization.timed_out
-    assert organization.sampled_endpoint_count == 2
-    assert organization.disconnected_endpoint_ids == ("org-1-offline",)
-    assert organization.counts_are_lower_bounds
+    assert organization.endpoints is not None
+    assert organization.endpoints.sampled == 3
+    assert organization.endpoints.disconnected.ids == ("org-1-offline",)
+    assert organization.lower_bounds
 
     assert [item.org_id for item in brief.organizations] == ["org-1", "org-2"]
-    assert all(item.timed_out and item.counts_are_lower_bounds for item in brief.organizations)
-    assert brief.organizations[1].sampled_endpoint_count == 0
-    assert organization.sampled_operation_count_since_cutoff is None
-    assert brief.organizations[1].sampled_operation_count_since_cutoff is None
+    assert all(item.timed_out and item.lower_bounds for item in brief.organizations)
+    assert brief.organizations[1].endpoints is None
+    assert organization.runs is None
+    assert brief.organizations[1].runs is None
 
 
 @pytest.mark.anyio
@@ -409,7 +423,7 @@ async def test_patch_readiness_uses_exact_targets_and_preserves_decision_evidenc
     patch.endpoints.list_endpoints.assert_not_awaited()
     patch.vulnerabilities.list_vulnerabilities.assert_not_awaited()
     patch.automations.list_instances.assert_not_awaited()
-    assert readiness.target_endpoint_count == 2
+    assert readiness.target_count == 2
     assert readiness.partial
     assert [candidate.package_id for candidate in readiness.candidates] == [
         "package-ready",
@@ -417,24 +431,25 @@ async def test_patch_readiness_uses_exact_targets_and_preserves_decision_evidenc
         "package-unknown",
     ]
     ready, blocked, unknown = readiness.candidates
-    assert ready.security_cves_partial and ready.evidence_partial
+    assert ready.cves.partial and ready.evidence_partial
     assert ready.decision_state == "ready"
     assert ready.effective_approval == "Approved"
     assert ready.deadline_risk == "overdue"
-    assert ready.affected_target_ids == ("endpoint-1",)
-    assert ready.offline_target_ids == ("endpoint-1",)
-    assert ready.server_target_ids == ("endpoint-1",)
-    assert ready.reboot_target_ids == ("endpoint-1",)
+    assert ready.targets.affected_ids == ("endpoint-1",)
+    assert ready.targets.offline_ids == ("endpoint-1",)
+    assert ready.targets.server_ids == ("endpoint-1",)
+    assert ready.targets.reboot_ids == ("endpoint-1",)
     assert unknown.decision_state == "unknown"
-    assert unknown.target_match == "unknown"
+    assert unknown.targets.match == "unknown"
     assert unknown.evidence_partial
     assert blocked.decision_state == "blocked"
+    assert blocked.targets.unknown_ids == ("endpoint-2",) and blocked.evidence_partial
     assert blocked.deadline_risk == "after_deadline"
-    assert readiness.update_candidate_population == 30
-    assert readiness.scanned_update_count == 3
-    assert readiness.update_scan_budget == 100
-    assert readiness.update_candidate_budget == 10
-    assert readiness.candidate_selection_basis == "earliest_known_sla_then_source_order"
+    assert readiness.scan.total == 30
+    assert readiness.scan.scanned == 3
+    assert readiness.scan.limit == 100
+    assert readiness.scan.candidate_limit == 10
+    assert readiness.scan.order == "earliest_known_sla_then_source_order"
 
 
 @pytest.mark.anyio
@@ -475,8 +490,8 @@ async def test_patch_readiness_selects_earliest_sla_from_bounded_scan(
     assert "package-0" not in {
         entry.args[1] for entry in patch.updates.list_affected_endpoints.await_args_list
     }
-    assert readiness.scanned_update_count == 11
-    assert readiness.update_candidate_population == 11
+    assert readiness.scan.scanned == 11
+    assert readiness.scan.total == 11
     assert readiness.partial
 
 
@@ -550,11 +565,11 @@ async def test_patch_nonmatches_require_complete_evidence(
     )
     assert bool(readiness.candidates) == retained
     assert readiness.partial == (membership != "complete")
-    assert readiness.target_count_is_lower_bound == (membership != "complete")
+    assert readiness.target_lower_bound == (membership != "complete")
     if retained:
         candidate = readiness.candidates[0]
-        assert candidate.target_match == candidate.decision_state == "unknown"
-        assert candidate.evidence_partial and not candidate.affected_target_ids
+        assert candidate.targets.match == candidate.decision_state == "unknown"
+        assert candidate.evidence_partial and not candidate.targets.affected_ids
 
 
 @pytest.mark.anyio
@@ -580,7 +595,7 @@ async def test_patch_readiness_preserves_candidates_when_later_impact_source_fai
         "package-blocked",
     ]
     assert result.candidates[1].decision_state == "unknown"
-    assert result.candidates[1].target_match == "unknown"
+    assert result.candidates[1].targets.match == "unknown"
     assert result.candidates[1].evidence_partial
     assert result.partial
     assert len(result.source_failures) == 1
@@ -619,8 +634,8 @@ async def test_patch_late_timeout_preserves_candidates_and_current_update(
         "package-blocked",
         "package-unknown",
     ]
-    assert result.candidates[0].target_match == "confirmed"
-    assert result.candidates[2].target_match == "unknown"
+    assert result.candidates[0].targets.match == "confirmed"
+    assert result.candidates[2].targets.match == "unknown"
     assert result.candidates[2].evidence_partial
 
 
@@ -649,12 +664,13 @@ async def test_missing_vulnerability_fields_make_risk_counts_lower_bounds(
     )
     section = brief.organizations[0]
     unknown = status is None or kev is None
-    assert section.counts_are_lower_bounds is unknown
+    assert section.lower_bounds is unknown
     assert brief.partial is unknown
-    assert section.unknown_vulnerability_count == int(unknown)
-    assert section.sla_risk_count == 1 + int(status in {"Overdue", "Due_soon"})
-    assert section.known_exploited_count == 1 + int(kev == "Yes")
-    assert section.total_vulnerability_count == section.sampled_vulnerability_count == 2
+    assert section.vulnerabilities is not None
+    assert section.vulnerabilities.unknown == int(unknown)
+    assert section.vulnerabilities.sla_risk.count == 1 + int(status in {"Overdue", "Due_soon"})
+    assert section.vulnerabilities.known_exploited.count == 1 + int(kev == "Yes")
+    assert section.vulnerabilities.total == section.vulnerabilities.sampled == 2
 
 
 @pytest.mark.anyio
@@ -676,10 +692,13 @@ async def test_hidden_unknown_risk_remains_partial_over_mcp(workflow: WorkflowFi
     assert not result.is_error
     content = cast(dict[str, object], result.structured_content)
     data = cast(dict[str, object], content["data"])
-    section = cast(list[dict[str, object]], data["organizations"])[0]
-    assert section["sla_risk_count"] == section["known_exploited_count"] == 0
-    assert section["unknown_vulnerability_count"] == 1
-    assert section["counts_are_lower_bounds"] is True
+    section = FleetOrganizationBrief.model_validate(cast(list[object], data["organizations"])[0])
+    assert section.vulnerabilities is not None
+    assert (
+        section.vulnerabilities.sla_risk.count == section.vulnerabilities.known_exploited.count == 0
+    )
+    assert section.vulnerabilities.unknown == 1
+    assert section.lower_bounds is True
     assert data["partial"] is True and content["completeness"] == "partial"
     assert any(
         "KEV" in warning and "unknown" in warning
@@ -696,16 +715,31 @@ async def test_empty_fleet_is_not_mistaken_for_unknown_vulnerabilities(
     )
     assert not brief.partial
     section = brief.organizations[0]
-    assert not section.counts_are_lower_bounds
-    assert section.unknown_vulnerability_count == 0
-    assert section.total_vulnerability_count == 0
-    assert section.sampled_operation_count_since_cutoff == 0
+    assert not section.lower_bounds
+    assert section.vulnerabilities is not None
+    assert section.vulnerabilities.unknown == 0
+    assert section.vulnerabilities.total == 0
+    assert section.runs is not None
+    assert section.runs.since_cutoff == 0
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("group_ids", [["group-1"], ["valid-group", "group-1"]])
-async def test_unresolved_group_cannot_produce_exact_zero_patch_scope(group_ids: list[str]) -> None:
+@pytest.mark.parametrize(
+    ("group_ids", "error_code"),
+    [
+        (["group-1"], "upstream_request"),
+        (["valid-group", "group-1"], "upstream_request"),
+        (["incomplete-group"], "upstream_contract"),
+    ],
+)
+async def test_unresolved_group_cannot_produce_exact_zero_patch_scope(
+    group_ids: list[str], error_code: str
+) -> None:
     def respond(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/incomplete-group"):
+            return httpx2.Response(200, json={"id": "incomplete-group", "name": "Group"})
+        if request.url.path.endswith("/incomplete-group/contents"):
+            return httpx2.Response(200, json={"items": [], "total_items": "3", "next_page": ""})
         if request.url.path.endswith("/valid-group"):
             return httpx2.Response(200, json={"id": "valid-group", "name": "Group"})
         if request.url.path.endswith("/valid-group/contents"):
@@ -729,7 +763,7 @@ async def test_unresolved_group_cannot_produce_exact_zero_patch_scope(group_ids:
             )
     assert result.is_error
     error = cast(dict[str, object], result.structured_content)["error"]
-    assert isinstance(error, dict) and error["code"] in {"not_found", "upstream_request"}
+    assert isinstance(error, dict) and error["code"] == error_code
 
 
 @pytest.mark.anyio
@@ -765,10 +799,11 @@ async def test_historical_operation_sample_is_not_reported_as_window_activity(
     assert not result.is_error
     content = cast(dict[str, object], result.structured_content)
     data = cast(dict[str, object], content["data"])
-    section = cast(list[dict[str, object]], data["organizations"])[0]
-    assert section["total_operation_count"] == (9 if has_more else 2)
-    assert section["sampled_operation_count"] == 2
-    assert section["sampled_operation_count_since_cutoff"] == 0
-    assert section["failed_operation_count"] == section["unknown_operation_count"] == 0
-    assert section["counts_are_lower_bounds"] is has_more
+    section = FleetOrganizationBrief.model_validate(cast(list[object], data["organizations"])[0])
+    assert section.runs is not None
+    assert section.runs.total == (9 if has_more else 2)
+    assert section.runs.sampled == 2
+    assert section.runs.since_cutoff == 0
+    assert section.runs.failed.count == section.runs.unknown.count == 0
+    assert section.lower_bounds is has_more
     assert content["completeness"] == ("partial" if has_more else "complete")

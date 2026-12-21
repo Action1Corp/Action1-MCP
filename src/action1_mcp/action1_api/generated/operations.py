@@ -2,7 +2,15 @@
 
 from urllib.parse import quote
 
-from action1_mcp.action1_api.contracts import FormObjectWriter, JsonObjectReader, validate_response
+from pydantic import TypeAdapter
+
+from action1_mcp.action1_api.contracts import (
+    FormObjectWriter,
+    JsonObjectReader,
+    JsonPageReader,
+    PagePrefix,
+    validate_response,
+)
 from action1_mcp.action1_api.generated.models import (
     ApiAuditEventsQuery,
     ApiAuditEventsResponse,
@@ -44,6 +52,7 @@ from action1_mcp.action1_api.generated.models import (
     ApiReportsResponse,
     ApiRepositoryPackage,
     ApiRepositoryPackageQuery,
+    ApiRepositoryVersionResponse,
     ApiSchedule,
     ApiSchedulesQuery,
     ApiSchedulesResponse,
@@ -96,13 +105,13 @@ async def search(
 
 
 async def endpoints(
-    transport: JsonObjectReader, *, org_id: str, query: ApiEndpointsQuery | None = None
-) -> ApiEndpointsResponse:
-    payload = await transport.get_json_object(
+    transport: JsonPageReader, *, org_id: str, query: ApiEndpointsQuery | None = None
+) -> PagePrefix[ApiEndpointsResponse]:
+    payload, count = await transport.get_json_page(
         (f"/endpoints/managed/{quote(org_id, safe='')}"),
         query=query.model_dump(by_alias=True, exclude_none=True) if query is not None else None,
     )
-    return validate_response(payload, ApiEndpointsResponse)
+    return PagePrefix(validate_response(payload, ApiEndpointsResponse), count)
 
 
 async def endpoint(transport: JsonObjectReader, *, org_id: str, endpoint_id: str) -> ApiEndpoint:
@@ -143,17 +152,17 @@ async def groups(
 
 
 async def group_members(
-    transport: JsonObjectReader,
+    transport: JsonPageReader,
     *,
     org_id: str,
     group_id: str,
     query: ApiGroupMembersQuery | None = None,
-) -> ApiGroupMembersResponse:
-    payload = await transport.get_json_object(
+) -> PagePrefix[ApiGroupMembersResponse]:
+    payload, count = await transport.get_json_page(
         (f"/endpoints/groups/{quote(org_id, safe='')}/{quote(group_id, safe='')}/contents"),
         query=query.model_dump(by_alias=True, exclude_none=True) if query is not None else None,
     )
-    return validate_response(payload, ApiGroupMembersResponse)
+    return PagePrefix(validate_response(payload, ApiGroupMembersResponse), count)
 
 
 async def software_inventory(
@@ -224,6 +233,24 @@ async def repository_package(
         query=query.model_dump(by_alias=True, exclude_none=True) if query is not None else None,
     )
     return validate_response(payload, ApiRepositoryPackage)
+
+
+_repository_version_adapter = TypeAdapter[ApiRepositoryVersionResponse](
+    ApiRepositoryVersionResponse
+)
+
+
+async def repository_version(
+    transport: JsonObjectReader, *, org_id: str, package_id: str, version_id: str
+) -> ApiRepositoryVersionResponse:
+    payload = await transport.get_json_object(
+        f"/software-repository"
+        f"/{quote(org_id, safe='')}"
+        f"/{quote(package_id, safe='')}"
+        f"/versions"
+        f"/{quote(version_id, safe='')}"
+    )
+    return validate_response(payload, _repository_version_adapter)
 
 
 async def vulnerabilities(

@@ -176,6 +176,33 @@ def make_server(reader: VulnerabilityReader) -> MCPServer[object]:
 
 
 @pytest.mark.anyio
+async def test_kev_search_continues_past_unrelated_candidates() -> None:
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        query = request.url.params
+        assert query["filter"] == "Yes"
+        rows = [
+            {"cve_id": "CVE-2026-1000", "cisa_kev": "No"},
+            {"cve_id": "CVE-2026-1001"},
+            {"cve_id": "CVE-2026-1002", "cisa_kev": "Yes"},
+        ]
+        offset = int(query["from"])
+        return httpx2.Response(200, json={"items": rows[offset : offset + 2], "total_items": "3"})
+
+    tool = "action1_list_vulnerabilities"
+    args: dict[str, JsonValue] = {"org_id": "org-1", "cisa_kev": "Yes", "limit": 2}
+    async with make_vulnerability_client(mock_api(respond)) as reader:
+        async with Client(make_server(reader)) as client:
+            first = (await client.call_tool(tool, args)).structured_content
+            assert first and first["data"] == [] and first["total_items"] is None
+            assert first["completeness"] == "partial" and first["next_cursor"]
+            last = (
+                await client.call_tool(tool, {**args, "cursor": first["next_cursor"]})
+            ).structured_content
+            assert last and last["next_cursor"] is None
+            assert [row["cve_id"] for row in last["data"]] == ["CVE-2026-1002"]
+
+
+@pytest.mark.anyio
 async def test_filtered_total_is_unknown_and_explained_over_mcp() -> None:
     rows = ROWS
 
@@ -266,8 +293,9 @@ async def test_observed_vulnerability_wire_variants_preserve_product_evidence(
     organizations = fleet_data["organizations"]
     assert isinstance(organizations, list) and len(organizations) == 1
     assert isinstance(organizations[0], dict)
-    assert organizations[0]["total_vulnerability_count"] == 1
-    assert organizations[0]["unknown_vulnerability_count"] == 1
+    risks = organizations[0]["vulnerabilities"]
+    assert isinstance(risks, dict)
+    assert risks["total"] == risks["unknown"] == 1
 
 
 @pytest.mark.anyio

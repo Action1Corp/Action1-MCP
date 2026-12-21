@@ -55,19 +55,17 @@ class EndpointSummary(BoundedModel):
     update_status: HealthStatus | None = None
     vulnerability_status: HealthStatus | None = None
 
+    @property
+    def freshness(self) -> Freshness:
+        if self.online_status == "SUCCESS":
+            return "fresh"
+        if self.online_status in {"WARNING", "ERROR"}:
+            return "stale"
+        return "unknown"
 
-class EndpointPosture(BoundedModel):
-    """Explicit endpoint health signals without inferred safety claims."""
-
-    endpoint_id: Text
-    endpoint_name: Text
-    connection_status: EndpointStatus | None
-    freshness: Freshness
-    last_seen: Text | None
-    reboot_required: RebootRequired | None
-    agent_version: Text | None
-    update_status: HealthStatus | None
-    vulnerability_status: HealthStatus | None
+    @property
+    def has_unknown_status(self) -> bool:
+        return self.status is None or self.online_status is None or self.reboot_required is None
 
 
 class InstalledSoftware(BoundedModel):
@@ -115,8 +113,10 @@ class EndpointDetails(BoundedModel):
     """One endpoint with normalized posture and optional bounded inventory."""
 
     endpoint: EndpointSummary
-    posture: EndpointPosture
-    installed_software: list[InstalledSoftware] = Field(default_factory=list[InstalledSoftware])
+    installed_software: list[InstalledSoftware] | None = Field(
+        description="Null when not requested. An empty list means the requested page had no rows."
+    )
+    freshness: Freshness
 
 
 class EndpointGroup(BoundedModel):

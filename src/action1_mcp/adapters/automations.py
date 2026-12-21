@@ -1,8 +1,10 @@
 """Adapt Action1 automation definition, instance, and endpoint-result reads."""
 
+from datetime import UTC, datetime
 from typing import Protocol
 from urllib.parse import unquote
 
+from action1_mcp.action1_api.contracts import ACTION1_TIMESTAMP_FORMAT
 from action1_mcp.action1_api.generated import operations
 from action1_mcp.action1_api.generated.models import ApiDeploymentStatus as _DeploymentStatusRow
 from action1_mcp.action1_api.generated.models import (
@@ -22,7 +24,8 @@ from action1_mcp.exceptions import InvalidUpstreamResponse
 from action1_mcp.limits import (
     DEFAULT_PAGE_LIMIT,
     MAX_DEFINITION_COLLECTION_BYTES,
-    bounded_prefix,
+    page_budget,
+    page_item_size,
     validate_page_limit,
 )
 from action1_mcp.mcp_models.automations import (
@@ -43,9 +46,10 @@ from action1_mcp.mcp_models.automations import (
 )
 from action1_mcp.pagination import (
     Page,
-    page_has_next,
-    parse_page_total,
+    Snapshot,
+    bounded_prefix,
     project_page,
+    project_snapshot,
 )
 
 MAX_STATUS_TEXT_LENGTH = 4_000
@@ -94,7 +98,7 @@ class AutomationReader(Protocol):
         self,
         org_id: str,
         automation_id: str,
-    ) -> AutomationDeploymentEvidence: ...
+    ) -> Snapshot[AutomationDeploymentEvidence]: ...
 
     async def list_endpoint_results(
         self,
@@ -144,6 +148,7 @@ class AutomationAdapter:
             ),
             offset=offset,
             limit=limit,
+            max_bytes=page_budget(org_id),
         )
 
     async def list_instances(
@@ -177,6 +182,7 @@ class AutomationAdapter:
             ),
             offset=offset,
             limit=limit,
+            max_bytes=page_budget(org_id),
         )
 
     async def get_automation_definition(
@@ -213,29 +219,26 @@ class AutomationAdapter:
                 {"from": 0, "limit": MAX_AUTOMATION_DETAILS}
             ),
         )
-        total = parse_page_total(
-            page.total_items, current_offset=0, returned_item_count=len(page.items)
-        )
-        steps, capped = bounded_prefix(
-            _to_endpoint_step(item) for item in page.items[:MAX_AUTOMATION_DETAILS]
-        )
-        return AutomationEndpointDetails(
-            instance_id=normalized_instance,
-            endpoint_id=normalized_endpoint,
-            steps=tuple(steps),
-            partial=(
-                capped
-                or page_has_next(page)
-                or len(page.items) > MAX_AUTOMATION_DETAILS
-                or (total is not None and total > len(page.items))
+        snapshot = project_snapshot(
+            page,
+            (_to_endpoint_step(item) for item in page.items),
+            lambda steps: AutomationEndpointDetails(
+                instance_id=normalized_instance,
+                endpoint_id=normalized_endpoint,
+                steps=tuple(steps.items),
+                partial=steps.next_offset is not None,
             ),
+            org_id=org_id,
+            offset=0,
+            limit=MAX_AUTOMATION_DETAILS,
         )
+        return snapshot.data
 
     async def get_deployment_statuses(
         self,
         org_id: str,
         automation_id: str,
-    ) -> AutomationDeploymentEvidence:
+    ) -> Snapshot[AutomationDeploymentEvidence]:
         """Read bounded aggregate deployment statistics for one exact schedule."""
         normalized_id = _normalize_required_id(automation_id)
         page = await operations.deployment_statuses(
@@ -246,24 +249,17 @@ class AutomationAdapter:
                 {"from": 0, "limit": MAX_DEPLOYMENT_STATUSES}
             ),
         )
-        total = parse_page_total(
-            page.total_items,
-            current_offset=0,
-            returned_item_count=len(page.items),
-        )
-        statuses, capped = bounded_prefix(
-            _to_deployment_status(item) for item in page.items[:MAX_DEPLOYMENT_STATUSES]
-        )
-        return AutomationDeploymentEvidence(
-            automation_id=normalized_id,
-            statuses=tuple(statuses),
-            total_items=total,
-            partial=(
-                capped
-                or page_has_next(page)
-                or len(page.items) > MAX_DEPLOYMENT_STATUSES
-                or (total is not None and total > len(page.items))
+        return project_snapshot(
+            page,
+            (_to_deployment_status(item) for item in page.items),
+            lambda statuses: AutomationDeploymentEvidence(
+                automation_id=normalized_id,
+                statuses=tuple(statuses.items),
+                partial=statuses.next_offset is not None,
             ),
+            org_id=org_id,
+            offset=0,
+            limit=MAX_DEPLOYMENT_STATUSES,
         )
 
     async def list_endpoint_results(
@@ -290,7 +286,11 @@ class AutomationAdapter:
             ),
         )
         return project_page(
-            page, (_to_endpoint_result(item) for item in page.items), offset=offset, limit=limit
+            page,
+            (_to_endpoint_result(item) for item in page.items),
+            offset=offset,
+            limit=limit,
+            max_bytes=page_budget(org_id),
         )
 
     async def get_operation_status(
@@ -336,36 +336,44 @@ def _to_automation_definition(
     item: _ScheduleRow, org_id: str, api_base_url: str
 ) -> AutomationDefinition:
     summary = _to_schedule_summary(item, org_id, api_base_url)
-    actions, actions_capped = bounded_prefix(
+
+    def assemble(
+        actions: list[AutomationActionSummary],
+        targets: list[AutomationTarget],
+    ) -> AutomationDefinition:
+        return AutomationDefinition(
+            automation_id=item.id,
+            name=item.name,
+            retry_minutes=_parse_optional_nonnegative_int(item.retry_minutes),
+            settings=item.settings,
+            settings_timezone=item.settings_timezone,
+            last_run=item.last_run,
+            next_run=item.next_run,
+            last_instance_id=summary.last_instance_id,
+            actions=tuple(actions),
+            targets=tuple(targets),
+            actions_partial=len(actions) < len(item.actions or ()),
+            targets_partial=len(targets) < len(item.endpoints or ()),
+        )
+
+    available = page_budget(org_id, assemble([], []))
+    actions, _ = bounded_prefix(
         (
             AutomationActionSummary(
                 action_id=action.id, name=action.name, template_id=action.template_id
             )
             for action in (item.actions or ())[:MAX_AUTOMATION_ACTIONS]
         ),
-        max_bytes=MAX_DEFINITION_COLLECTION_BYTES,
+        max_bytes=min(available, MAX_DEFINITION_COLLECTION_BYTES),
     )
-    targets, targets_capped = bounded_prefix(
+    targets, _ = bounded_prefix(
         (
             AutomationTarget(target_id=target.id, target_type=target.type)
             for target in (item.endpoints or ())[:MAX_AUTOMATION_TARGETS]
         ),
-        max_bytes=MAX_DEFINITION_COLLECTION_BYTES,
+        max_bytes=min(available - page_item_size(actions), MAX_DEFINITION_COLLECTION_BYTES),
     )
-    return AutomationDefinition(
-        automation_id=item.id,
-        name=item.name,
-        retry_minutes=_parse_optional_nonnegative_int(item.retry_minutes),
-        settings=item.settings,
-        settings_timezone=item.settings_timezone,
-        last_run=item.last_run,
-        next_run=item.next_run,
-        last_instance_id=summary.last_instance_id,
-        actions=tuple(actions),
-        targets=tuple(targets),
-        actions_partial=actions_capped or len(item.actions or ()) > MAX_AUTOMATION_ACTIONS,
-        targets_partial=targets_capped or len(item.endpoints or ()) > MAX_AUTOMATION_TARGETS,
-    )
+    return assemble(actions, targets)
 
 
 def _to_instance_summary(
@@ -556,3 +564,12 @@ def _normalize_optional_text(value: str | None, name: str) -> str | None:
     if not normalized:
         raise ValueError(f"{name} must not be blank")
     return normalized
+
+
+def parse_start_time(value: str | None) -> datetime | None:
+    if value is None:
+        return None
+    try:
+        return datetime.strptime(value, ACTION1_TIMESTAMP_FORMAT).replace(tzinfo=UTC)
+    except ValueError:
+        return None

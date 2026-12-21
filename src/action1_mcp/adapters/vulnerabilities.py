@@ -15,10 +15,11 @@ from action1_mcp.action1_api.generated.models import ApiVulnerability as _Vulner
 from action1_mcp.action1_api.generated.models import ApiVulnerableEndpoint as _VulnerableEndpointRow
 from action1_mcp.action1_api.transport import Action1Transport
 from action1_mcp.exceptions import Action1ObjectNotFound, InvalidUpstreamResponse
-from action1_mcp.limits import DEFAULT_PAGE_LIMIT, validate_page_limit
+from action1_mcp.limits import DEFAULT_PAGE_LIMIT, page_budget, validate_page_limit
 from action1_mcp.mcp_models.vulnerabilities import (
     AffectedProduct,
     AvailableRemediation,
+    CisaEvidence,
     RemediationStatus,
     RemediationStatusFilter,
     VulnerabilityDetail,
@@ -27,7 +28,7 @@ from action1_mcp.mcp_models.vulnerabilities import (
     VulnerabilitySummary,
     VulnerableEndpoint,
 )
-from action1_mcp.pagination import Page, bounded_page, parse_page_total
+from action1_mcp.pagination import Page, project_page
 
 MAX_CVE_FILTERS = 20
 MAX_CVE_SUMMARY_CANDIDATES = 2
@@ -48,6 +49,7 @@ class VulnerabilityReader(Protocol):
         endpoint_id: str | None = None,
         cve_ids: tuple[str, ...] = (),
         severity: VulnerabilitySeverityFilter | None = None,
+        cisa_kev: CisaEvidence | None = None,
         remediable: bool | None = None,
         remediation_status: RemediationStatusFilter | None = None,
         remediation_days_min: int | None = None,
@@ -84,6 +86,7 @@ class VulnerabilityReader(Protocol):
         *,
         offset: int = 0,
         limit: int = DEFAULT_PAGE_LIMIT,
+        max_bytes: int | None = None,
     ) -> Page[VulnerableEndpoint]: ...
 
 
@@ -100,6 +103,7 @@ class VulnerabilityAdapter:
         endpoint_id: str | None = None,
         cve_ids: tuple[str, ...] = (),
         severity: VulnerabilitySeverityFilter | None = None,
+        cisa_kev: CisaEvidence | None = None,
         remediable: bool | None = None,
         remediation_status: RemediationStatusFilter | None = None,
         remediation_days_min: int | None = None,
@@ -116,6 +120,7 @@ class VulnerabilityAdapter:
             "endpoint_id": normalized_endpoint_id,
             "CVEIDs": ",".join(normalized_cves) if normalized_cves else None,
             "score": severity,
+            "filter": cisa_kev,
             "remediation_status": remediation_status,
             "remediation_required_start_day": str(remediation_days_min)
             if remediation_days_min is not None
@@ -135,21 +140,20 @@ class VulnerabilityAdapter:
                 }
             ),
         )
-        total_items = _required_page_total(
-            page.total_items,
-            current_offset=offset,
-            returned_item_count=len(page.items),
-        )
         summaries = (_to_summary(item) for item in page.items)
-        return bounded_page(
+        return project_page(
+            page,
             (
-                item if remediable is None or item.remediable is remediable else None
+                item
+                if (cisa_kev is None or item.cisa_kev == cisa_kev)
+                and (remediable is None or item.remediable is remediable)
+                else None
                 for item in summaries
             ),
             offset=offset,
             limit=limit,
-            total_items=total_items if remediable is None else None,
-            has_next=_has_next_page(offset, len(page.items), total_items),
+            filtered=remediable is not None or cisa_kev is not None,
+            max_bytes=page_budget(org_id),
         )
 
     async def list_remediations(
@@ -169,17 +173,12 @@ class VulnerabilityAdapter:
             cve_id=normalized_cve,
             query=ApiRemediationsQuery.model_validate({"from": offset, "limit": limit}),
         )
-        total = _required_page_total(
-            page.total_items,
-            current_offset=offset,
-            returned_item_count=len(page.items),
-        )
-        return bounded_page(
+        return project_page(
+            page,
             (_to_remediation(item) for item in page.items),
             offset=offset,
             limit=limit,
-            total_items=total,
-            has_next=_has_next_page(offset, len(page.items), total),
+            max_bytes=page_budget(org_id),
         )
 
     async def get_vulnerability_summary(
@@ -245,6 +244,7 @@ class VulnerabilityAdapter:
         *,
         offset: int = 0,
         limit: int = DEFAULT_PAGE_LIMIT,
+        max_bytes: int | None = None,
     ) -> Page[VulnerableEndpoint]:
         """Read one bounded page of endpoints affected by an exact CVE."""
         validate_page_limit(limit)
@@ -255,17 +255,12 @@ class VulnerabilityAdapter:
             cve_id=normalized_cve,
             query=ApiVulnerabilityEndpointsQuery.model_validate({"from": offset, "limit": limit}),
         )
-        total_items = _required_page_total(
-            page.total_items,
-            current_offset=offset,
-            returned_item_count=len(page.items),
-        )
-        return bounded_page(
+        return project_page(
+            page,
             (_to_vulnerable_endpoint(item) for item in page.items),
+            max_bytes=max_bytes,
             offset=offset,
             limit=limit,
-            total_items=total_items,
-            has_next=_has_next_page(offset, len(page.items), total_items),
         )
 
 
@@ -406,21 +401,6 @@ def _normalize_cve_id(cve_id: str) -> str:
     if CVE_PATTERN.fullmatch(normalized) is None:
         raise ValueError("CVE IDs must use CVE-YYYY-NNNN format")
     return normalized
-
-
-def _required_page_total(
-    value: str | None, *, current_offset: int, returned_item_count: int
-) -> int:
-    total = parse_page_total(
-        value, current_offset=current_offset, returned_item_count=returned_item_count
-    )
-    if total is None:
-        raise InvalidUpstreamResponse("Action1 abridged page is missing its required total")
-    return total
-
-
-def _has_next_page(offset: int, returned_items: int, total_items: int) -> bool:
-    return offset + returned_items < total_items
 
 
 def validate_remediation_day_range(minimum: int | None, maximum: int | None) -> None:

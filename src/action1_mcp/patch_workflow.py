@@ -16,7 +16,8 @@ from action1_mcp.mcp_models.workflows import (
     DecisionState,
     PatchCandidate,
     PatchReadiness,
-    TargetMatch,
+    PatchTargets,
+    UpdateScan,
     WorkflowSourceFailure,
 )
 from action1_mcp.workflow_failures import source_failure
@@ -56,13 +57,12 @@ async def build_patch_readiness(
             group_ids=group_ids,
             deadline=deadline,
             severity=severity,
-            target_endpoint_count=len(target_endpoints),
-            target_count_is_lower_bound=group_partial,
+            target_count=len(target_endpoints),
+            target_lower_bound=group_partial,
             candidates=tuple(candidates),
             partial=candidate_partial,
             source_failures=tuple(source_failures),
-            update_candidate_population=candidate_population_total,
-            scanned_update_count=scanned_candidate_count,
+            scan=UpdateScan(total=candidate_population_total, scanned=scanned_candidate_count),
         )
 
     def checkpoint_targets(
@@ -113,8 +113,9 @@ async def build_patch_readiness(
         if (update.security_severity is None or effective_approval is None) and not retain_unknown:
             candidate_partial = True
             continue
-        unresolved_candidate = _build_unresolved_candidate(
+        unresolved_candidate = _build_candidate(
             update,
+            targets=PatchTargets(partial=True),
             effective_approval=effective_approval,
             now=clock(),
             requested_deadline=requested_deadline,
@@ -132,15 +133,12 @@ async def build_patch_readiness(
                 )
             )
         try:
-            candidate = await _build_candidate(
+            targets = await _read_impact(
                 update,
                 org_id=org_id,
                 target_endpoints=target_endpoints,
                 group_partial=group_partial,
                 update_reader=update_reader,
-                effective_approval=effective_approval,
-                now=clock(),
-                requested_deadline=requested_deadline,
             )
         except UpstreamUnavailable as error:
             source_failures.append(
@@ -151,11 +149,19 @@ async def build_patch_readiness(
             )
             candidates.append(unresolved_candidate)
             continue
-        if candidate is not None:
-            if candidate.target_match == "unknown" and not retain_unknown:
+        if targets is not None:
+            if targets.match == "unknown" and not retain_unknown:
                 candidate_partial = True
                 continue
-            candidates.append(candidate)
+            candidates.append(
+                _build_candidate(
+                    update,
+                    targets=targets,
+                    effective_approval=effective_approval,
+                    now=clock(),
+                    requested_deadline=requested_deadline,
+                )
+            )
             if checkpoint is not None:
                 checkpoint(
                     snapshot(
@@ -213,17 +219,14 @@ async def _read_target_endpoints(
     return target_endpoints, partial, source_failures
 
 
-async def _build_candidate(
+async def _read_impact(
     update: MissingUpdate,
     *,
     org_id: str,
     target_endpoints: dict[str, EndpointSummary],
     group_partial: bool,
     update_reader: UpdateReader,
-    effective_approval: ApprovalStatus | None,
-    now: datetime,
-    requested_deadline: datetime,
-) -> PatchCandidate | None:
+) -> PatchTargets | None:
     affected = await update_reader.list_affected_endpoints(
         org_id,
         update.package_id,
@@ -243,38 +246,13 @@ async def _build_candidate(
         or (not target_endpoints and not group_partial)
     ):
         return None
-    target_match: TargetMatch = "confirmed" if affected_target_ids else "unknown"
     selected_endpoints = [target_endpoints[endpoint_id] for endpoint_id in affected_target_ids]
-    endpoint_ids_partial = len(affected_target_ids) > MAX_PATCH_ENDPOINT_IDS
-    return PatchCandidate(
-        package_id=update.package_id,
-        version_id=update.version_id,
-        name=update.name,
-        version=update.version,
-        decision_state=(
-            _decision_state(approval=effective_approval, severity=update.security_severity)
-            if target_match == "confirmed"
-            else "unknown"
-        ),
-        target_match=target_match,
-        security_severity=update.security_severity,
-        effective_approval=effective_approval,
-        deadline_risk=_deadline_risk(
-            update.sla_deadline,
-            now=now,
-            requested_deadline=requested_deadline,
-        ),
-        sla_deadline=update.sla_deadline,
-        reboot_needed=update.reboot_needed,
-        security_cves=update.security_cves,
-        security_cves_partial=update.security_cves_partial,
-        security_cves_offset=update.security_cves_offset,
-        security_cves_total=update.security_cves_total,
-        affected_target_ids=_bounded_ids(affected_target_ids),
-        offline_target_ids=_bounded_ids(
+    return PatchTargets(
+        affected_ids=_bounded_ids(affected_target_ids),
+        offline_ids=_bounded_ids(
             [item.id for item in selected_endpoints if item.status == "Disconnected"]
         ),
-        server_target_ids=_bounded_ids(
+        server_ids=_bounded_ids(
             [
                 item.id
                 for item in selected_endpoints
@@ -282,17 +260,15 @@ async def _build_candidate(
                 and "server" in item.operating_system.casefold()
             ]
         ),
-        reboot_target_ids=_bounded_ids(
+        reboot_ids=_bounded_ids(
             [item.id for item in selected_endpoints if item.reboot_required == "Yes"]
         ),
-        unknown_target_ids=_bounded_ids(
-            [
-                item.id
-                for item in selected_endpoints
-                if item.status is None or item.online_status is None
-            ]
+        unknown_ids=_bounded_ids(
+            [item.id for item in selected_endpoints if item.has_unknown_status]
         ),
-        evidence_partial=group_partial or impact_partial or endpoint_ids_partial,
+        partial=group_partial
+        or impact_partial
+        or len(affected_target_ids) > MAX_PATCH_ENDPOINT_IDS,
     )
 
 
@@ -306,21 +282,25 @@ def _effective_approval(update: MissingUpdate, org_id: str) -> ApprovalStatus | 
     return update.approval_status
 
 
-def _build_unresolved_candidate(
+def _build_candidate(
     update: MissingUpdate,
     *,
+    targets: PatchTargets,
     effective_approval: ApprovalStatus | None,
     now: datetime,
     requested_deadline: datetime,
 ) -> PatchCandidate:
-    """Preserve update evidence when target impact is temporarily unavailable."""
     return PatchCandidate(
         package_id=update.package_id,
         version_id=update.version_id,
         name=update.name,
         version=update.version,
-        decision_state="unknown",
-        target_match="unknown",
+        decision_state=(
+            _decision_state(approval=effective_approval, severity=update.security_severity)
+            if targets.match == "confirmed"
+            else "unknown"
+        ),
+        targets=targets,
         security_severity=update.security_severity,
         effective_approval=effective_approval,
         deadline_risk=_deadline_risk(
@@ -330,10 +310,7 @@ def _build_unresolved_candidate(
         ),
         sla_deadline=update.sla_deadline,
         reboot_needed=update.reboot_needed,
-        security_cves=update.security_cves,
-        security_cves_partial=update.security_cves_partial,
-        security_cves_offset=update.security_cves_offset,
-        security_cves_total=update.security_cves_total,
+        cves=update.cves,
     )
 
 

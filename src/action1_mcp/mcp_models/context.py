@@ -36,3 +36,4 @@ class Action1ConnectionInfo(BoundedModel):
     url: Text
     allowed_org_ids: tuple[Text, ...]
     profile: Literal["readonly"] = "readonly"
+    next_cursor: Text | None = None

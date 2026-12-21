@@ -50,5 +50,13 @@ class InvalidUpstreamResponse(Action1MCPError):
     """Action1 returned a response that does not match its documented contract."""
 
 
+class OversizedObject(InvalidUpstreamResponse):
+    """A data GET exceeded the aggregate JSON node budget."""
+
+
+class OversizedPage(InvalidUpstreamResponse):
+    """A successful paged request exceeded the HTTP budget at a reducible limit."""
+
+
 class ReadinessValidationFailed(Action1MCPError):
     """Configured Action1 identity or organization scope failed readiness validation."""

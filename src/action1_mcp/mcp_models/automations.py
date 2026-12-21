@@ -149,5 +149,4 @@ class AutomationDeploymentEvidence(BoundedModel):
 
     automation_id: Text
     statuses: tuple[AutomationDeploymentStatus, ...] = ()
-    total_items: int | None = None
     partial: bool = False

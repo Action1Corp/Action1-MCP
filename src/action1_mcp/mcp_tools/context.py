@@ -6,7 +6,7 @@ from mcp.server.mcpserver.context import Context
 from pydantic import Field
 
 from action1_mcp.adapters.context import ContextReader
-from action1_mcp.limits import DEFAULT_PAGE_LIMIT, bounded_prefix
+from action1_mcp.limits import DEFAULT_PAGE_LIMIT, page_budget
 from action1_mcp.mcp_cursors import CursorCodec
 from action1_mcp.mcp_models.context import OrganizationSummary, SearchResult
 from action1_mcp.mcp_models.inputs import NonBlank, OptionalNonBlank
@@ -15,6 +15,7 @@ from action1_mcp.mcp_models.results import ToolResult
 from action1_mcp.mcp_tools import READ_ONLY_TOOL_ANNOTATIONS
 from action1_mcp.mcp_tools.scope import resolve_organization_id
 from action1_mcp.mcp_tools.validation import ToolServer
+from action1_mcp.pagination import bounded_prefix
 from action1_mcp.scope import ConnectionScope
 
 
@@ -60,7 +61,10 @@ def register_context_tools(
         Use returned IDs for details and inventory tools for exhaustive lists.
         """
         resolved_org_id = resolve_organization_id(org_id, settings.allowed_org_ids)
-        results, capped = bounded_prefix(await context_reader.search(resolved_org_id, query))
+        results, capped = bounded_prefix(
+            await context_reader.search(resolved_org_id, query),
+            max_bytes=page_budget(resolved_org_id),
+        )
         return ToolResult.build(
             data=results,
             org_ids=(resolved_org_id,),

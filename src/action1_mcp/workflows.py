@@ -94,7 +94,7 @@ class OperationalWorkflowService:
             for org_id in org_ids:
                 current_result = FleetOrganizationBrief(
                     org_id=org_id,
-                    counts_are_lower_bounds=True,
+                    lower_bounds=True,
                 )
                 completed = await build_organization_brief(
                     org_id,
@@ -126,7 +126,6 @@ class OperationalWorkflowService:
                 )
         return FleetBrief(
             window_days=window_days,
-            severity=severity,
             organizations=tuple(results),
             timed_out=timed_out,
         )
@@ -148,7 +147,7 @@ class OperationalWorkflowService:
             group_ids=normalized_groups,
             deadline=deadline,
             severity=severity,
-            target_count_is_lower_bound=True,
+            target_lower_bound=True,
         )
 
         def save_current(value: PatchReadiness) -> None:

@@ -61,14 +61,15 @@ async def test_report_catalog_is_cached_filtered_and_locally_paginated() -> None
 
 
 @pytest.mark.parametrize(
-    ("sent", "live", "errors", "expected_state", "expected_unresolved"),
+    ("sent", "live", "errors", "listed", "expected_state", "expected_unresolved"),
     [
-        (5, 3, 1, "pending", 1),
-        (2, 0, 2, "failed", 0),
-        (3, 2, 1, "partial", 0),
-        (2, 2, 0, "complete", 0),
-        (None, None, None, "unknown", None),
-        (1, 1, 1, "unknown", None),
+        (5, 3, 1, 1, "pending", 1),
+        (2, 0, 2, 2, "failed", 0),
+        (3, 2, 1, 1, "partial", 0),
+        (3, 2, 1, 2, "unknown", None),
+        (2, 2, 0, 0, "complete", 0),
+        (None, None, None, 0, "unknown", None),
+        (1, 1, 1, 1, "unknown", None),
     ],
 )
 @pytest.mark.anyio
@@ -76,6 +77,7 @@ async def test_report_status_uses_only_documented_counters(
     sent: int | None,
     live: int | None,
     errors: int | None,
+    listed: int,
     expected_state: str,
     expected_unresolved: int | None,
 ) -> None:
@@ -85,10 +87,9 @@ async def test_report_status_uses_only_documented_counters(
                 200,
                 json={
                     "items": [
-                        {"id": f"error-{index}", "description": "failed"}
-                        for index in range(errors or 0)
+                        {"id": f"error-{index}", "description": "failed"} for index in range(listed)
                     ],
-                    "total_items": str(errors or 0),
+                    "total_items": str(listed),
                 },
             )
         return httpx2.Response(
@@ -105,7 +106,7 @@ async def test_report_status_uses_only_documented_counters(
         snapshot = await client.get_report_status("org-1", "report-1")
 
     assert snapshot.data.state == expected_state
-    assert snapshot.data.unresolved_endpoint_count == expected_unresolved
+    assert snapshot.data.unresolved_endpoints == expected_unresolved
     assert snapshot.data.unresolved_state == (
         "unknown"
         if expected_unresolved is None

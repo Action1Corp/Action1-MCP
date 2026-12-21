@@ -18,7 +18,6 @@ from action1_mcp.mcp_models.inputs import OptionalNonBlank
 from action1_mcp.mcp_models.parameters import OrganizationId, PageCursor, PageLimit
 from action1_mcp.mcp_models.results import ToolResult
 from action1_mcp.mcp_tools import READ_ONLY_TOOL_ANNOTATIONS
-from action1_mcp.mcp_tools.scope import resolve_organization_id
 from action1_mcp.mcp_tools.validation import (
     CallerInputError,
     RequestFields,
@@ -76,14 +75,10 @@ def register_audit_tool(
         """List audit events in an explicit time window of at most 31 days.
 
         Attribute changes or review activity. Omitting org_id searches the entire allowlist.
+        For multiple organizations, org_ids lists only those with events on this page.
         Detail keys may be capped.
         """
         cursors = CursorCodec.for_context(ctx)
-        result_scope = settings.allowed_org_ids
-        if org_id is not None:
-            result_scope = (resolve_organization_id(org_id, settings.allowed_org_ids),)
-        elif not result_scope:
-            raise RuntimeError("audit access requires a configured organization")
         page = await audit_reader.list_audit_events(
             settings.allowed_org_ids,
             org_id=org_id,
@@ -95,6 +90,13 @@ def register_audit_tool(
             limit=limit,
         )
         warnings: list[str] = []
+        result_scope = (org_id,) if org_id is not None else settings.allowed_org_ids
+        if len(result_scope) > 1:
+            warnings.append(
+                f"Searched all {len(result_scope)} allowed organizations. "
+                "org_ids lists only organizations with events on this page."
+            )
+            result_scope = tuple(dict.fromkeys(event.org_id for event in page.items))
         details_partial = any(item.details_partial for item in page.items)
         if details_partial:
             warnings.append("one or more audit detail-key collections were capped")
